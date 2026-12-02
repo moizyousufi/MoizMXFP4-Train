@@ -1,1 +1,29 @@
-Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+MoizMXFP4-Train
+Copyright 2026 Moiz Yousufi
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository began as a fork of the reference implementation of
+"Training LLMs with MXFP4" (A. Tseng, T. Yu, Y. Park, AISTATS 2025;
+https://github.com/amazon-science/mxfp4-llm), which carries this notice:
+
+    Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+That implementation's Megatron-LM, TransformerEngine and microxcaling patches
+are not part of this version of the repository. The notice is kept because
+this repository derives from it.
+
+Third-party components:
+
+- csrc/cuda/blackwell/fp4_gemm/fp4_gemm.cu began from QuTLASS
+  (https://github.com/IST-DASLab/qutlass), Apache License 2.0:
+      Copyright (C) 2025 Roberto L. Castro (Roberto.LopezCastro@ist.ac.at).
+      All Rights Reserved.
+
+- python/mxfp4_llm/backends/blackwell_utils.py: the pure-PyTorch fallback of
+  to_blocked() follows PyTorch's reference implementation
+  (torch/testing/_internal/common_quantized.py), BSD 3-Clause License:
+      Copyright (c) Meta Platforms, Inc. and affiliates.
+
+- external/cutlass: NVIDIA CUTLASS (https://github.com/NVIDIA/cutlass),
+  BSD 3-Clause License, included as a git submodule with its own license.

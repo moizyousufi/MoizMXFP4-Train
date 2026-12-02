@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it, and the paper whose training recipe it implements."
+title: "MoizMXFP4-Train: MXFP4 training on NVIDIA Blackwell"
+authors:
+  - family-names: Yousufi
+    given-names: Moiz
+repository-code: "https://github.com/moizyousufi/MoizMXFP4-Train"
+license: Apache-2.0
+version: 0.1.0
+references:
+  - type: conference-paper
+    title: "Training LLMs with MXFP4"
+    authors:
+      - family-names: Tseng
+        given-names: Albert
+      - family-names: Yu
+        given-names: Tao
+      - family-names: Park
+        given-names: Youngsuk
+    conference:
+      name: "The 28th International Conference on Artificial Intelligence and Statistics (AISTATS)"
+    year: 2025
+    url: "https://openreview.net/forum?id=a8z5Q0WSPL"

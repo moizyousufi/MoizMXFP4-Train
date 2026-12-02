@@ -1,0 +1,58 @@
+# MoizMXFP4-Train development environment.
+#   conda env create -f environment.yml && conda activate moiz-mxfp4-train
+#   git submodule update --init --recursive        # CUTLASS
+#   pip install -e . --no-build-isolation
+# Validated baseline: Python 3.11, torch 2.13.0 (cu130 wheel), triton 3.7.1,
+# CUDA 13.1 nvcc, on B200, B300 and an RTX 5090 Laptop GPU.
+name: moiz-mxfp4-train
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy>=1.21.0
+  - ninja  # Build system for faster CUDA compilation
+  - scipy  # Hadamard matrices (reference implementation for RHT validation)
+  # CUDA 13 toolchain, installed into the environment rather than taken from the
+  # system. These kernels target CUDA 13, and torch's extension builder requires
+  # nvcc's *major* version to match the one torch was built against -- minor
+  # differences are only a warning (torch/utils/cpp_extension.py,
+  # _check_cuda_version). Carrying nvcc here means the env does not depend on
+  # which /usr/local/cuda-* the host has, or on which conda env is first on PATH:
+  # both have already produced a mismatch that only appeared at build time.
+  # 13.1 is the validated toolkit.
+  - cuda-nvcc=13.1.*
+  - cuda-cudart-dev=13.1.*
+  - cuda-crt=13.1.*
+  # curand_kernel.h, for the stochastic-rounding kernels
+  # (stochastic_round.cu and quantize_stochastic_optimized.cu). nvcc searches
+  # $CUDA_HOME/targets/*/include, which the pip `nvidia-*` wheels do not
+  # populate, so the conda package is the one that counts.
+  - libcurand-dev
+  # Host compiler for nvcc and the C++ bindings (C++20); minimal images ship none.
+  - gxx_linux-64=15.*
+  - gcc_linux-64=15.*
+  - pip
+  - pip:
+    # torch built for CUDA 13.0, matching the nvcc above
+    - --extra-index-url https://download.pytorch.org/whl/cu130
+    - torch==2.13.0
+    - triton==3.7.1
+    # 8-bit AdamW, used by scripts/profile_full_training_step.py and
+    # scripts/train_comparison.py via bnb.optim.AdamW8bit. Both scripts skip
+    # their 8-bit mode when it is missing.
+    - bitsandbytes>=0.45.0
+    # microsoft/microxcaling (the optional software-emulation backend) is not
+    # listed: it pins an older torch. Install it after the env with --no-deps:
+    #   pip install --no-deps git+https://github.com/microsoft/microxcaling.git
+    # Testing
+    - pytest>=7.0.0
+    - pytest-benchmark>=4.0.0
+    - pytest-cov>=4.1.0
+    # Benchmarking & reporting
+    - pandas>=1.5.0
+    - tabulate
+    - matplotlib>=3.5.0
+    - seaborn>=0.12.0
+    # Code quality
+    - black
+    - isort

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.benchmarks/
+
+# Build outputs (the pre-built extension is built per machine: pip install -e .)
+build/
+dist/
+*.so
+*.o
+
+# Results written by scripts
+phase4_llm_scale_results.json
+plots/
+results/
+*.log

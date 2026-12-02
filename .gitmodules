@@ -1,6 +1,3 @@
-[submodule "third_party/Megatron-LM"]
-	path = third_party/Megatron-LM
-	url = https://github.com/NVIDIA/Megatron-LM.git
-[submodule "third_party/microxcaling"]
-	path = third_party/microxcaling
-	url = https://github.com/microsoft/microxcaling.git
+[submodule "external/cutlass"]
+	path = external/cutlass
+	url = https://github.com/NVIDIA/cutlass.git
