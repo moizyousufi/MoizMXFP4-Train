@@ -128,11 +128,10 @@ __global__ void quantize_stochastic_v4_kernel(
     uint8_t fp4[4] = {0, 0, 0, 0};
     if (block_active) {
         for (int i = 0; i < 4; i++) {
-            float normalized = f[i] / block_scale;
-            float frac       = normalized - floorf(normalized);
-            float rand_val   = random_uniform01(seed, elem_base + i);
-            float rounded    = (rand_val < frac) ? ceilf(normalized) : floorf(normalized);
-            fp4[i] = float_to_fp4_e2m1(rounded);
+            // Between the E2M1 neighbours of f/scale, so the estimate is
+            // unbiased on the whole range (mxfp4_format.h).
+            fp4[i] = float_to_fp4_e2m1_stochastic(f[i] / block_scale,
+                                                  random_uniform01(seed, elem_base + i));
         }
     }
 

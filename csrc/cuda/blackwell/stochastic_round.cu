@@ -58,9 +58,8 @@ __global__ void stochastic_round_kernel(
     float val0 = bf16_to_float(input[idx0]);
     float normalized0 = val0 / scale0;
     float rand0 = curand_uniform(&local_state);
-    float frac0 = normalized0 - floorf(normalized0);
-    float rounded0 = (rand0 < frac0) ? ceilf(normalized0) : floorf(normalized0);
-    uint8_t fp4_0 = float_to_fp4_e2m1(rounded0);  // Store normalized value (scale applied at dequant)
+    // Between the E2M1 neighbours (mxfp4_format.h); the scale applies at dequant
+    uint8_t fp4_0 = float_to_fp4_e2m1_stochastic(normalized0, rand0);
 
     // --- Element 1 (if exists) ---
     uint8_t fp4_1 = 0;
@@ -70,9 +69,7 @@ __global__ void stochastic_round_kernel(
         float val1 = bf16_to_float(input[idx1]);
         float normalized1 = val1 / scale1;
         float rand1 = curand_uniform(&local_state);
-        float frac1 = normalized1 - floorf(normalized1);
-        float rounded1 = (rand1 < frac1) ? ceilf(normalized1) : floorf(normalized1);
-        fp4_1 = float_to_fp4_e2m1(rounded1);  // Store normalized value (scale applied at dequant)
+        fp4_1 = float_to_fp4_e2m1_stochastic(normalized1, rand1);
     }
 
     // Pack: elem0 upper nibble, elem1 lower nibble
@@ -93,8 +90,9 @@ __global__ void stochastic_round_kernel(
  *    A_quantized = A'_quantized * (4/3)
  *
  * Why this works:
- * - Prevents values from clipping at FP4 max (3.0)
- * - Enables unbiased gradient estimates even with aggressive quantization
+ * - With the block scale putting the absmax in (3, 6], the 3/4 keeps every
+ *   scaled value at or below 4.5, away from E2M1's top (6.0)
+ * - Stochastic rounding between E2M1 neighbours keeps the estimate unbiased
  * - Reduces quantization error accumulation over many iterations
  *
  * Mathematical equivalence:
@@ -135,9 +133,8 @@ __global__ void dither_scale_round_kernel(
     float val0 = bf16_to_float(input[idx0]);
     float scaled_down0 = val0 * 0.75f / scale0;
     float rand0 = curand_uniform(&local_state);
-    float frac0 = scaled_down0 - floorf(scaled_down0);
-    float rounded0 = (rand0 < frac0) ? ceilf(scaled_down0) : floorf(scaled_down0);
-    uint8_t fp4_0 = float_to_fp4_e2m1(rounded0);  // No 4/3 factor - it amplifies values incorrectly
+    // matmul() applies the 4/3 scale-back after dequantizing
+    uint8_t fp4_0 = float_to_fp4_e2m1_stochastic(scaled_down0, rand0);
 
     // --- Element 1 (if exists) ---
     uint8_t fp4_1 = 0;
@@ -147,9 +144,7 @@ __global__ void dither_scale_round_kernel(
         float val1 = bf16_to_float(input[idx1]);
         float scaled_down1 = val1 * 0.75f / scale1;
         float rand1 = curand_uniform(&local_state);
-        float frac1 = scaled_down1 - floorf(scaled_down1);
-        float rounded1 = (rand1 < frac1) ? ceilf(scaled_down1) : floorf(scaled_down1);
-        fp4_1 = float_to_fp4_e2m1(rounded1);  // No 4/3 factor - it amplifies values incorrectly
+        fp4_1 = float_to_fp4_e2m1_stochastic(scaled_down1, rand1);
     }
 
     // Pack: elem0 upper nibble, elem1 lower nibble
@@ -242,28 +237,21 @@ __global__ void fused_scale_and_stochastic_round_kernel(
     for (int i = start_idx + tid; i < end_idx; i += blockDim.x) {
         float val = bf16_to_float(input[i]);
 
-        float normalized, rounded;
+        uint8_t code;
         if (round_mode == RoundMode::DITHER_SCALE) {
-            normalized = val * 0.75f / scale;
+            // The 3/4 keeps the rounding off the format's top; matmul()
+            // applies the 4/3 scale-back after dequantizing
             float rand = curand_uniform(&local_state);  // Reuse state!
-            float frac = normalized - floorf(normalized);
-            rounded = (rand < frac) ? ceilf(normalized) : floorf(normalized);
-            // No 4/3 scale-back - the 3/4 factor is only to prevent clipping
+            code = float_to_fp4_e2m1_stochastic(val * 0.75f / scale, rand);
         } else if (round_mode == RoundMode::STOCHASTIC) {
-            normalized = val / scale;
             float rand = curand_uniform(&local_state);  // Reuse state!
-            float frac = normalized - floorf(normalized);
-            rounded = (rand < frac) ? ceilf(normalized) : floorf(normalized);
-            // rounded stays normalized (no scale multiply)
+            code = float_to_fp4_e2m1_stochastic(val / scale, rand);
         } else {
-            // NEAREST mode: float_to_fp4_e2m1() handles quantization to nearest FP4 value
-            // Don't use roundf() - it rounds to integers, losing FP4 values like 0.5, 1.5
-            // NO curand_init needed - deterministic rounding!
-            normalized = val / scale;
-            rounded = normalized;  // Pass directly to FP4 encoding
+            // NEAREST: deterministic, no curand_init needed
+            code = float_to_fp4_e2m1(val / scale);
         }
 
-        shared_fp4[i - start_idx] = float_to_fp4_e2m1(rounded);
+        shared_fp4[i - start_idx] = code;
     }
 
     __syncthreads();

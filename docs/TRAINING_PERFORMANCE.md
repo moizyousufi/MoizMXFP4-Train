@@ -5,7 +5,7 @@ it, and what was tried and did not work. The measured tables are in
 [`BENCHMARKS.md`](BENCHMARKS.md); this document is the analysis that goes with
 them.
 
-## Summary (as of 2026-12-02)
+## Summary (as of 2026-12-03)
 
 - **One FFN block** on B200 runs 2.17x / 2.35x / 2.45x / 2.48x faster than BF16
   at the 7B / 13B / 30B / 70B shapes (65536 tokens, 2026-08-19), when the MLP is
@@ -44,7 +44,11 @@ them.
   [The block scale was 4x too large](#the-block-scale-was-4x-too-large--fp4-was-using-3-bits-of-4-2026-08-19).
   RHT is off by default: [RHT: leave it off](#rht-leave-it-off). Stochastic
   rounding of gradients is unbiased at every magnitude since v4:
-  [`STOCHASTIC_ROUNDING.md`](STOCHASTIC_ROUNDING.md).
+  [`STOCHASTIC_ROUNDING.md`](STOCHASTIC_ROUNDING.md). Until 2026-12-03 the
+  software codec (`dequantize()`, the software quantize kernels, `dither_scale`)
+  used the wrong E2M1 values; the training path converts in hardware and was
+  not affected:
+  [The software E2M1 codec](#the-software-e2m1-codec-disagreed-with-the-hardware-2026-12-03).
 - **Measured and not kept:**
   - an 8-bit optimizer, 2.3x slower than AdamW on B200
     ([P1](#p1--8-bit-optimizer-implemented-measured-do-not-use-on-b200));
@@ -821,12 +825,55 @@ this script never exercises — which is why v6/v7 showed 1.25x here while 70B e
 not move at all. The empirical B200 copy ceiling is ~6205 GB/s, not the 8000 GB/s the
 percentages above are computed against, so real utilization is ~25%.
 
-## Part 3: Numerics (August 2026)
+## Part 3: Numerics (August to December 2026)
 
 What MXFP4 costs in accuracy on the engine's own harness, a fixed FFN teacher
-fit (`scripts/train_comparison.py`), and the bug that explained most of it.
+fit (`scripts/train_comparison.py`), and the bugs that explained most of it.
 Newest first. What MXFP4 costs a language model is measured in the training
 project: see the [README](../README.md#results).
+
+### The software E2M1 codec disagreed with the hardware (2026-12-03)
+
+The software quantize kernels and `dequantize()` encode and decode E2M1 with
+two functions in `csrc/common/mxfp4_format.h`. Both followed a format with
+half of E2M1's magnitudes, the 3.0-maximum picture that the
+[block-scale fix](#the-block-scale-was-4x-too-large--fp4-was-using-3-bits-of-4-2026-08-19)
+corrected everywhere else:
+
+- `fp4_e2m1_to_float` decoded code `0b001` as 0.25. E2M1's one subnormal is 0.5.
+- `float_to_fp4_e2m1` encoded [0.5, 1) as 1.0 or 1.5 and everything from 4 up
+  as 6, and never carried a mantissa round-up into the next exponent.
+- The software stochastic kernels rounded to integers before encoding. That
+  skips 0.5 and 1.5, and reaches 5, which E2M1 does not have; with the encoder
+  above, 4 and 5 became 6.
+
+**What it affected**: `dequantize()` / `dequantize_mxfp4()`, the software
+`matmul()`, the `dither_scale` mode, and `quantize()` with `use_native=False`
+or without the pre-built extension. **What it did not**: the training path.
+`quantize_dual_output` (v3 and v4) and `quantize_native()` convert with the
+hardware `cvt`, and the FP4 GEMM decodes in the tensor cores, so every
+published speedup and every accuracy result, all measured on the native path,
+stands. The software path's published numbers (the "FP4-sw" column above) are
+timings.
+
+Measured on the RTX 5090 Laptop, codes decoded with OCP E2M1 (what the tensor
+cores read), before and after the fix:
+
+| | Before | After |
+|---|---:|---:|
+| Software nearest, Gaussian data: elements whose code differs from `cvt.rn.satfinite` | 37.9% | 0% |
+| Software nearest SQNR (hardware: 18.76 dB) | 11.88 dB | 18.76 dB |
+| Software stochastic, E[q(4.41)] / E[q(5.19)] (block scale 1) | 6.000 / 6.000 | 4.406 / 5.185 |
+| `dither_scale` after the 4/3 scale-back, E[q(4.41)] / E[q(5.19)] | 5.222 / 7.565 | 4.407 / 5.188 |
+
+Below 2 the old stochastic paths were unbiased; the error was in the encoding
+and above 4. The encoder now rounds to the nearest E2M1 value with ties to the
+even code and saturates at 6, which is `cvt.rn.satfinite`'s behaviour code for
+code, and one helper, `float_to_fp4_e2m1_stochastic`, rounds between true E2M1
+neighbours for every software stochastic path. `tests/test_e2m1_codec.py` holds
+the decoder to the OCP values, software nearest to the hardware byte for byte
+(ties included), and all five software stochastic paths to unbiasedness on
+[0, 6]; on the code before the fix 13 of its 14 tests fail.
 
 ### The block scale was 4x too large — FP4 was using 3 bits of 4 (2026-08-19)
 

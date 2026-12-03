@@ -117,8 +117,9 @@ class TestBlackwellQuantization:
 
     def test_fp4_range(self):
         """Test that quantization respects FP4 dynamic range."""
-        # FP4 E2M1 max normal value is 3.0
-        # Test values at and above this limit
+        # FP4 E2M1's largest magnitude is 6.0 (1.5 * 2^2); the block scale maps
+        # each block's absmax into (3, 6]. tests/test_e2m1_codec.py checks the
+        # decoded values themselves.
 
         test_values = torch.tensor(
             [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0],

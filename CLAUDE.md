@@ -63,6 +63,7 @@ pytest tests/test_fp4_gemm.py -v
 pytest tests/test_hadamard.py -v
 pytest tests/test_blackwell_autograd.py -v
 pytest tests/test_stochastic_unbiased.py -v
+pytest tests/test_e2m1_codec.py -v               # software codec against the hardware
 
 # Single class / keyword
 pytest tests/test_hadamard.py::TestFWHTCorrectness -v
@@ -71,9 +72,11 @@ pytest tests/ -k "stochastic" -v
 
 All tests require a Blackwell GPU; there is no CPU path for the native kernels.
 Tests for another Blackwell part skip. On an RTX 5090 Laptop GPU the suite is
-279 passed and 62 skipped (2026-12-03): 45 of the skips need the GEMM variants
-of data-center Blackwell and 16 need a B300. On a B300 it was 326 passed and 1
-skipped (2026-12-02).
+293 passed and 62 skipped (2026-12-03, with `tests/test_e2m1_codec.py`): 45 of
+the skips need the GEMM variants of data-center Blackwell and 16 need a B300.
+On a B300 it was 326 passed and 1 skipped (2026-12-02, before the codec tests).
+`test_hadamard.py::TestFWHTPerformance` times the transform against a naive
+one, and can fail while another job shares the GPU; run it alone.
 
 ## Profiling & Benchmarking
 
@@ -283,9 +286,9 @@ On data-center Blackwell the GEMM has several builds (`fp4_gemm_set_variant`, `M
 
 | Mode | Use case | Notes |
 |---|---|---|
-| `dither_scale` | Software GEMM path (`matmul()`, emulation) | 0.75 pre-scale + 4/3 dequant scale-back (Tseng et al., 2025); **software only** — never reaches the native kernel |
+| `dither_scale` | Software GEMM path (`matmul()`, emulation) | 0.75 pre-scale, stochastic rounding between E2M1 neighbours, 4/3 dequant scale-back (Tseng et al., 2025); **software only** — never reaches the native kernel |
 | `nearest` | CUTLASS native GEMM, forward activations, cached weights | Standard MXFP4; what the hardware expects |
-| `stochastic` | Backward gradient quantization | v4 (default) rounds between true E2M1 neighbours: hardware `cvt.rs` on sm_100a and sm_103a, exact software elsewhere. **v3 (and `quantize_native_fp4.cu`) is biased for \|x/scale\| >= 2**: fixed +-0.25 dither, so [2,4) keeps a +-0.20 bias and [4,6] is round-to-nearest. At 114M / 10k steps fixing it moved the loss within noise |
+| `stochastic` | Backward gradient quantization | v4 (default) rounds between true E2M1 neighbours: hardware `cvt.rs` on sm_100a and sm_103a, exact software elsewhere. **v3 (and `quantize_native_fp4.cu`) is biased for \|x/scale\| >= 2**: fixed +-0.25 dither, so [2,4) keeps a +-0.20 bias and [4,6] is round-to-nearest. At 114M / 10k steps fixing it moved the loss within noise. The software kernels (`use_native=False`, or no pre-built `.so`) round between true neighbours with `float_to_fp4_e2m1_stochastic`; before 2026-12-03 they rounded to integers and encoded 4 and 5 as 6 |
 
 `matmul_native()` and the fused-output variants **silently override `dither_scale` → `nearest`** — intentional, since dither breaks the CUTLASS block-scale format. `quantize(use_native=True)` only takes the native path for `nearest`/`stochastic`; `dither_scale` always falls through to the JIT software kernel.
 
@@ -400,6 +403,7 @@ Forward and backward must compute this gate identically — forward caches the t
 - **`stochastic` for backward** grad_output quantization — this is the correctness-critical path for unbiased gradients per the paper.
 - **Nibble order**: the quantize kernels and the `fp4_gemm` mainloop pack even element → HIGH nibble; the CUTLASS block-scale epilogue packs even → LOW. `matmul_native_fp4_out()` and `matmul_native_gelu_fp4_out()` therefore swap nibbles on their output before returning. Any new fused-epilogue kernel needs the same swap.
 - **RHT**: `RandomHadamard` applies FWHT + random ±1 signs before quantization; signs are cached per tensor dimension in `RandomSignGenerator`.
+- **The software codec must match the hardware.** `float_to_fp4_e2m1` / `fp4_e2m1_to_float` in `csrc/common/mxfp4_format.h` are what the software quantize kernels and `dequantize()` use; the native kernels convert with `cvt` and the GEMM decodes in the tensor cores. E2M1's magnitudes are {0, 0.5, 1, 1.5, 2, 3, 4, 6} (code `0b001` is 0.5, the one subnormal), and nearest rounds ties to the even code and saturates at 6, as `cvt.rn.satfinite` does. `tests/test_e2m1_codec.py` checks every code, byte-for-byte agreement with the hardware, and unbiased software stochastic rounding. Until 2026-12-03 they disagreed (docs/TRAINING_PERFORMANCE.md, Part 3); the training path was never affected.
 - **MXFP4 format**: E2M1 elements (4-bit) packed two per byte, E8M0 scales (8-bit), 32-element blocks per OCP MX spec. The block scale is `2^(floor(log2(absmax)) - E2M1_EMAX)` with `E2M1_EMAX = 2`, one power of two higher when the absmax would otherwise exceed 6 after scaling. That lands a block's absmax in (3, 6], near E2M1's top magnitude, rather than near 1.0. Without the offset the quantizer only reaches five of the format's eight magnitudes — worth 5-7 dB of SQNR, and it was the cause of the convergence gap. `FP4_MAX_NORMAL` is 6.0, not 3.0. Both live in `csrc/common/mxfp4_format.h`; changing them means rebuilding **both** the JIT kernels and the pre-built `.so` (`pip install -e .`), or the cross-path consistency tests will fail — correctly.
 
 ## External Dependencies

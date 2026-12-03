@@ -101,6 +101,16 @@ One stochastic sample is further from the input than round-to-nearest. The
 unbiased kernel's mean keeps closing in as 1/√N; the older kernel's stops at
 its bias.
 
+**The software kernels** (`quantize_stochastic_optimized.cu`,
+`stochastic_round.cu`) run when the native path does not: `quantize()` with
+`use_native=False` or without the pre-built extension, and every
+`dither_scale` call. Since 2026-12-03 they round between the two true E2M1
+neighbours with `float_to_fp4_e2m1_stochastic` (`csrc/common/mxfp4_format.h`),
+like v4, with a uniform number per element. Before that they rounded to the
+nearest integers and then encoded with a function that wrote 4 and 5 as 6:
+unbiased below 4, but the mean of q(4.41) was 6.0 (block scale 1; the record
+is in `TRAINING_PERFORMANCE.md`, Part 3). The training layers never ran them.
+
 What this means in practice:
 
 - **`MXFP4Linear` and the layers built on it** quantize `grad_output` with the
@@ -163,6 +173,11 @@ the difference it makes is limited:
   sample is 13-15% from the BF16 gradient, and the mean of 50 samples is 6%,
   under the test's 20% bound. This path uses the single-output quantizer, so
   its mean stops at that kernel's bias (the tables above).
+
+- `tests/test_e2m1_codec.py::test_software_stochastic_rounding_is_unbiased`:
+  the five software paths (single-pass, two-step, fused, and both
+  `dither_scale` kernels) stay on the value's two E2M1 neighbours and average
+  to the input at nine values from 0.2 to 5.9, within five standard errors.
 
 On B200 and B300 the suite runs the v4 tests with both the hardware and the
 software rounding.

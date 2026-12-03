@@ -18,6 +18,28 @@ How to read the records:
 - **FFN-block and kernel sections** come from this repository's scripts:
   [`scripts/README.md`](../scripts/README.md) lists them.
 
+## The software E2M1 codec, RTX 5090 Laptop (2026-12-03)
+
+A correctness fix to the software path, measured before and after.
+`dequantize()` decoded E2M1 code `0b001` as 0.25 instead of 0.5, the software
+encoder followed a format with half of E2M1's magnitudes, and the software
+stochastic kernels rounded to integers. The native training path (hardware
+`cvt`, tensor-core decode) was not involved, so no speedup or accuracy number
+above changes. The account is in
+[`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md#the-software-e2m1-codec-disagreed-with-the-hardware-2026-12-03).
+
+Codes decoded with OCP E2M1, as the tensor cores read them:
+
+| | Before | After |
+|---|---:|---:|
+| Software nearest, Gaussian data: codes that differ from `cvt.rn.satfinite` | 37.9% | 0% |
+| Software nearest SQNR (hardware: 18.76 dB) | 11.88 dB | 18.76 dB |
+| Software stochastic, E[q(4.41)] / E[q(5.19)] | 6.000 / 6.000 | 4.406 / 5.185 |
+| `dither_scale` after the 4/3 scale-back, E[q(4.41)] / E[q(5.19)] | 5.222 / 7.565 | 4.407 / 5.188 |
+
+`tests/test_e2m1_codec.py` (14 tests) pins all of it; 13 fail on the code
+before the fix. Engine suite on the laptop: 293 passed, 62 skipped.
+
 ## B300 (Blackwell Ultra, sm_103a), first run (2026-12-02)
 
 Record `LLM_Project/benchmarks/20261202_b300_port.md`, archive
