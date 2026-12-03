@@ -54,8 +54,12 @@ MXFP4 (MLP, attention projections, LM head) and real C4 tokens:
   FP4 GEMMs are 3.2-3.4× faster than BF16, not 4×.
 - **Accuracy:** at 114M-207M parameters over 10k steps of C4, MXFP4 adds
   0.11-0.13 nats of loss with every linear layer in FP4, and 0.01 with only the
-  MLPs in FP4. It has not been measured above ~200M parameters or past 10k
-  steps.
+  MLPs in FP4.
+  - The gap had not levelled off at 10k steps: with every linear layer in FP4
+    it grew by a further 0.002-0.006 nats over the last 2,000 steps of every
+    run.
+  - Nothing has been measured above ~200M parameters or past 10k steps, so the
+    cost at larger scale and longer horizons is not known.
 
 ### Scaling with model size
 
