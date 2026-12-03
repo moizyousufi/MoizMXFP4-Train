@@ -5,7 +5,7 @@ on CUTLASS 4.x. Both operands are MXFP4 (E2M1 elements, one E8M0 scale per 32
 elements along K); the output is BF16. It is the GEMM behind every MXFP4
 forward, grad-input and grad-weight product in this package (`matmul_native()`
 and the layers in `mxfp4_llm.nn.linear`). Measured numbers are in
-[`BENCHMARKS.md`](../../../../BENCHMARKS.md).
+[`docs/BENCHMARKS.md`](../../../../docs/BENCHMARKS.md).
 
 ## Operands
 
@@ -53,16 +53,20 @@ project selects `nosrc` on B200 and `ultra` on B300.
 time: `fp4_gemm_set_schedule("heuristic" | "m" | "n", 1 | 2 | 4 | 8 | 16)`,
 or `MXFP4_GEMM_RASTER` / `MXFP4_GEMM_SWIZZLE` at start. The output is
 bit-identical in every order (`tests/test_fp4_gemm_schedule.py`). On B200 at
-width 8192, `m:8` keeps the cost per token flat from 8192 to 131072 rows per
-call, where CUTLASS's default order loses up to 14%: see `BENCHMARKS.md`.
+width 8192, `m:8` keeps a layer's GEMMs at 27.1-27.5 ms per 32768 rows from
+8192 to 131072 rows per call. In CUTLASS's default order the same GEMMs cost
+12% more per row at 32768 rows per call than at 8192, and 15% more at 131072:
+see `docs/BENCHMARKS.md`. The default here is CUTLASS's order
+(`heuristic`, swizzle 1); `m:8` is opt-in.
 
 ## Fused epilogues
 
 - `matmul_native_fp4_out()`: the output quantized to MXFP4 in the epilogue,
   for layer boundaries with no activation.
 - `matmul_native_gelu_fp4_out()`: GEMM, GELU and FP4 output in one epilogue.
-- `fp4_gemm_axpy`: `C = A·B + beta·C`, used to accumulate weight gradients
-  inside the grad-weight GEMM.
+- `kernels.fp4_gemm(..., out=C, beta=1.0)`: `C = A·B + beta·C` into an
+  existing BF16 tensor (the C entry point is `fp4_gemm_axpy`), used to
+  accumulate weight gradients inside the grad-weight GEMM.
 
 ## Tests and benchmarks
 

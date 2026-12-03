@@ -27,7 +27,8 @@ Security tab, "Report a vulnerability") rather than a public issue.
 4. Performance claims need same-box measurements: the BF16 and MXFP4 arms (or
    the before and after) on one GPU, one shape per process. Report absolute
    times, not only ratios, and benchmark GEMMs on random operands. Update
-   `BENCHMARKS.md` or `TRAINING_PERFORMANCE.md` with what you measured.
+   `docs/BENCHMARKS.md` or `docs/TRAINING_PERFORMANCE.md` with what you
+   measured, as a dated section.
 
 New source files carry the license header:
 

@@ -31,10 +31,11 @@ affiliated with or endorsed by Amazon or NVIDIA.
 > dense-attention, Gated DeltaNet and hybrid models trained on C4. That model
 > and its training code are not public and may not be released, so these
 > results cannot be reproduced from this repository alone.
-> [`BENCHMARKS.md`](BENCHMARKS.md) and
-> [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md) cite its session records
-> by path (`LLM_Project/...`); those records are private too. The kernel-level
-> numbers in `BENCHMARKS.md` can be reproduced with this repository's scripts.
+> [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and
+> [`docs/TRAINING_PERFORMANCE.md`](docs/TRAINING_PERFORMANCE.md) cite its
+> session records by path (`LLM_Project/...`); those records are private too.
+> The FFN-block and kernel numbers in `docs/BENCHMARKS.md` can be reproduced
+> with this repository's [scripts](scripts/README.md).
 
 Whole training steps against BF16 on the same GPU, with every linear layer in
 MXFP4 (MLP, attention projections, LM head) and real C4 tokens:
@@ -132,8 +133,9 @@ W = 1024 tokens and the chunk before:
   2.5-2.7× faster on B200 and lift the 70B-class hybrid (4 layers) from 2.40×
   to 2.56×.
 
-Kernel-level numbers are in [`BENCHMARKS.md`](BENCHMARKS.md), and the step
-analysis in [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md).
+Kernel-level numbers are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and
+the step analysis in
+[`docs/TRAINING_PERFORMANCE.md`](docs/TRAINING_PERFORMANCE.md).
 
 ## What's in it
 
@@ -219,16 +221,19 @@ B300-only tests, for example, skip on a B200.
 
 ## Documentation
 
-- [`CLAUDE.md`](CLAUDE.md): architecture, build paths, correctness invariants,
-  how to build a model on the package.
-- [`BENCHMARKS.md`](BENCHMARKS.md): measured kernel and step numbers, kernel
-  history.
-- [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md): where a step's time
-  goes, and what was tried.
-- [`STOCHASTIC_ROUNDING_EXPLAINED.md`](STOCHASTIC_ROUNDING_EXPLAINED.md): why
-  gradients need unbiased rounding.
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): measured kernel and step numbers,
+  newest first, and the kernel history.
+- [`docs/TRAINING_PERFORMANCE.md`](docs/TRAINING_PERFORMANCE.md): where a step's
+  time goes, what limits the speedup, and what was tried.
+- [`docs/STOCHASTIC_ROUNDING.md`](docs/STOCHASTIC_ROUNDING.md): how gradients
+  are rounded, and what was measured about it.
 - [`csrc/cuda/blackwell/fp4_gemm/README.md`](csrc/cuda/blackwell/fp4_gemm/README.md):
   the FP4 GEMM, its variants and tile order.
+- [`scripts/README.md`](scripts/README.md): the benchmark, profiling and
+  accuracy scripts.
+- [`CLAUDE.md`](CLAUDE.md): the developer guide, written for coding agents and
+  useful to people too. Architecture, build paths, runtime switches,
+  correctness invariants, and how to build a model on the package.
 
 ## Credits
 

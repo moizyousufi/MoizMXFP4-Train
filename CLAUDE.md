@@ -26,8 +26,9 @@ uses `-std=c++20` for its C++ binding and retains C++17 for the CUDA-only files.
 Forcing the binding to C++17 fails with `C++20 or later compatible compiler is
 required`, including on the validated torch 2.13 baseline. This is distinct
 from the harmless CUDA 13.1-toolkit / 13.0-wheel minor-version warning.
-The application pins its baseline in `LLM_Project/configs/b200-constraints.txt`;
-an unbounded torch upgrade is not a reproducible B200 installation recipe.
+`environment.yml` pins the validated baseline (Python 3.11, torch 2.13.0 cu130,
+triton 3.7.1, nvcc 13.1); an unbounded torch upgrade is not a reproducible
+installation recipe.
 
 ```bash
 git submodule update --init --recursive          # CUTLASS
@@ -39,12 +40,12 @@ pip install --no-deps git+https://github.com/microsoft/microxcaling.git
 
 CUDA kernels compile via **two independent paths** — both must be kept working:
 
-1. **Pre-built `.so`** (`setup.py` → `mxfp4_llm.backends.blackwell_native`): builds only `quantize_native_fp4.cu`, `layernorm_quantize_fused.cu`, `quantize_native_bindings.cpp`. Fat-binary for `sm_100a`, `sm_103a` and `sm_120a`. Provides `quantize_native()` and `layernorm_quantize()` (50-100x faster than software quantize). If missing, `blackwell.py` warns and falls back to software quantization.
+1. **Pre-built `.so`** (`setup.py` → `mxfp4_llm.backends.blackwell_native`): builds only `quantize_native_fp4.cu`, `layernorm_quantize_fused.cu`, `quantize_native_bindings.cpp`. Fat-binary for `sm_100a`, `sm_103a` and `sm_120a`. Provides `quantize_native()` and `layernorm_quantize()`, which convert with the hardware `cvt` instruction (1.5-1.8x faster than the software quantize kernels when the two were compared: `docs/BENCHMARKS.md`, 2026-03-12). If missing, `blackwell.py` warns and falls back to software quantization.
 2. **JIT** (`_load_cuda_kernels()` in `blackwell.py`): compiles everything else (GEMMs, FWHT, dual-output quantize, `to_blocked`, dequantize) on first use, ~1 min. Selects `sm_120a` when `compute_capability.major >= 12`, `sm_100a` + `CUTE_ARCH_TCGEN05_TMEM_ENABLED=1` on 10.0 (B200), `sm_103a` on 10.3 (B300, built release-mode with `NDEBUG` under its own name, `mxfp4_blackwell_sm103a`), and refuses any other 10.x. An `a` target runs only on its exact compute capability: the B200 build does not load on a B300.
 
 Adding a new `.cu` file for a JIT kernel means adding it to the `cuda_sources` list in `blackwell.py` *and* a binding in `csrc/cuda/blackwell/bindings.cpp`. Adding one to the pre-built extension means editing `setup.py` + `quantize_native_bindings.cpp`.
 
-Force recompilation: `rm -rf build/` plus the JIT cache (`$TORCH_EXTENSIONS_DIR`, default `~/.cache/torch_extensions/`). Requires **CUDA 13.x**, C++17, CUTLASS 4.x headers at `external/cutlass/include/`. `environment.yml` installs `cuda-nvcc=13.*` into the env, so `CUDA_HOME` should be `$CONDA_PREFIX` rather than a `/usr/local/cuda-*`. torch's extension builder only requires nvcc's **major** version to match torch's — a minor difference is a warning — so any 13.x nvcc works against a cu13 torch. Getting this wrong fails at build time with a message naming three CUDA versions and none of the reasons; the usual cause is another conda env being earlier on `PATH`.
+Force recompilation: `rm -rf build/` plus the JIT cache (`$TORCH_EXTENSIONS_DIR`, default `~/.cache/torch_extensions/`). Requires **CUDA 13.x**, C++17, CUTLASS 4.x headers at `external/cutlass/include/`. `environment.yml` installs `cuda-nvcc=13.1.*` into the env, so `CUDA_HOME` should be `$CONDA_PREFIX` rather than a `/usr/local/cuda-*`. torch's extension builder only requires nvcc's **major** version to match torch's — a minor difference is a warning — so any 13.x nvcc works against a cu13 torch. Getting this wrong fails at build time with a message naming three CUDA versions and none of the reasons; the usual cause is another conda env being earlier on `PATH`.
 
 **The built `.so` is arch-specific to how it was built** — a `blackwell_native.so` compiled on the consumer-Blackwell machine is not valid on B200 and vice versa; rebuild per machine. One built from the current `setup.py` carries all three targets.
 
@@ -55,6 +56,8 @@ Force recompilation: `rm -rf build/` plus the JIT cache (`$TORCH_EXTENSIONS_DIR`
 ## Running Tests
 
 ```bash
+pytest tests/ -q                                  # the whole suite
+
 pytest tests/test_blackwell_quantization.py -v
 pytest tests/test_fp4_gemm.py -v
 pytest tests/test_hadamard.py -v
@@ -62,17 +65,19 @@ pytest tests/test_blackwell_autograd.py -v
 pytest tests/test_stochastic_unbiased.py -v
 
 # Single class / keyword
-pytest tests/test_hadamard.py::TestFWHT -v
+pytest tests/test_hadamard.py::TestFWHTCorrectness -v
 pytest tests/ -k "stochastic" -v
-
-pytest tests/test_fp4_gemm.py --benchmark-enable -v
 ```
 
 All tests require a Blackwell GPU; there is no CPU path for the native kernels.
+Tests for another Blackwell part skip. On an RTX 5090 Laptop GPU the suite is
+279 passed and 62 skipped (2026-12-03): 45 of the skips need the GEMM variants
+of data-center Blackwell and 16 need a B300. On a B300 it was 326 passed and 1
+skipped (2026-12-02).
 
 ## Profiling & Benchmarking
 
-These scripts define their own model configs (7B/13B/30B/70B FFN shapes) and take no CLI args:
+These scripts define their own model configs (7B/13B/30B/70B FFN shapes). Most take environment variables rather than flags; [`scripts/README.md`](scripts/README.md) lists every script with its switches:
 
 ```bash
 python scripts/profile_full_training_step.py   # fwd+bwd+optimizer, BF16 vs FP4-sw vs FP4-native
@@ -86,7 +91,7 @@ python scripts/train_llm_scale.py              # thin wrapper over train_compari
 
 `scripts/accuracy_report.py` is the fast numerics check — run it after any change to a quantize kernel, rounding mode, or RHT. `tests/test_accuracy_regression.py` pins the same measurements as bounds, so a numerics regression fails the suite rather than being noticed later. Note SQNR is an MSE metric and therefore *penalizes* stochastic rounding, which trades variance for zero bias by design; unbiasedness is tested separately in `tests/test_fp4_gradw_path.py`.
 
-`BENCHMARKS.md` (measured numbers, kernel version history) and `TRAINING_PERFORMANCE.md` (bottleneck analysis, optimization roadmap P0–P3, "What's Been Implemented" changelog) are the live perf documents — update them when kernel performance changes.
+`docs/BENCHMARKS.md` (measured numbers, newest first, and the kernel version history) and `docs/TRAINING_PERFORMANCE.md` (the analysis: a dated summary, then the records by part, the first-round roadmap P0–P3 and the changelog) are the live perf documents. When kernel performance changes, add a dated section at the top of the relevant part and update the summary and the changelog.
 
 `scripts/bench_quantize_mlp.cu` is a standalone same-process A/B of the quantize kernel variants; it prints its own empirical copy ceiling, so it needs no per-GPU constants and is immune to cross-instance drift. Build it with the explicit `-gencode=arch=compute_100a,code=sm_100a` form — plain `-arch=sm_100a` silently drops the arch suffix on CUDA 13 and fails on the FP4 `cvt`.
 
@@ -98,7 +103,9 @@ python scripts/train_llm_scale.py              # thin wrapper over train_compari
 
 The measured speedups need the MLP wired a particular way. Built the obvious way
 instead, a 70B-shaped block runs at **2.02x**; wired as below it runs at **2.48x**,
-and none of that difference is kernel quality. Numbers are 70B, 65536 tokens, B200.
+and none of that difference is kernel quality. Numbers are 70B, 65536 tokens, B200,
+2026-08-19; the block harness has not been re-run with the kernels since (the v4
+quantizer, the GEMM variants and tile order), which the whole-model numbers include.
 
 ### Use `mxfp4_gelu_mlp()`, not two `MXFP4Linear`s around an `F.gelu`
 
@@ -165,6 +172,8 @@ shard shapes). Gather first — `FSDP.summon_full_params(model, writeback=False)
 
 ### What to expect
 
+One FFN block, B200, 65536 tokens, 2026-08-19:
+
 | model | BF16 | FP4-native | |
 |---|---|---|---|
 | 7B (H=4096, FFN=11008) | 28.56 ms | 13.14 ms | **2.17x** |
@@ -200,7 +209,9 @@ term FP4 does not reach — a batched FP4
 attention with backward, which no repo here has. Sparse attention (QSA in
 LLM_Project) caps that term at long sequence and lifts the 8K ratio 1.56x →
 1.78x. The full accounting and ranked levers are in `LLM_Project/ISSUES.md`;
-the whole-model numbers are in `TRAINING_PERFORMANCE.md`.
+the whole-model numbers on B200 and B300 are in the README, and the analysis
+in `docs/TRAINING_PERFORMANCE.md`. LLM_Project is the internal, unreleased
+training project the README describes.
 
 Sanity check on a new model: GEMM should be 65-70% of forward and ~73% of
 backward (`scripts/profile_layer_breakdown.py`). Much less than that means
@@ -209,7 +220,7 @@ kernels.
 
 ## RHT is off by default
 
-`use_rht=False` is the default on every layer class. The paper recommends the Random Hadamard Transform with stochastic rounding, but RHT costs accuracy in this implementation: on the convergence harness it reaches 1.35 against nearest's 0.64 at 7B, and it is ~8% slower. Per-tensor it behaves correctly since the block-scale fix (heavy-tailed forward SQNR 14.06 → 16.01 dB *with* RHT), so the transform works — but 0.7 dB of SQNR does not explain 2.1x of final loss, and that discrepancy is unresolved. There is no reason to turn it on until the gap is understood. See TRAINING_PERFORMANCE.md.
+`use_rht=False` is the default on every layer class. The paper recommends the Random Hadamard Transform with stochastic rounding, but RHT costs accuracy in this implementation: on the convergence harness it reaches 1.35 against nearest's 0.64 at 7B, and it is ~8% slower. Per-tensor it behaves correctly since the block-scale fix (heavy-tailed forward SQNR 14.06 → 16.01 dB *with* RHT), so the transform works — but 0.7 dB of SQNR does not explain 2.1x of final loss, and that discrepancy is unresolved. There is no reason to turn it on until the gap is understood. See `docs/TRAINING_PERFORMANCE.md`, Part 3.
 
 ## Architecture
 
@@ -219,7 +230,8 @@ kernels.
 python/mxfp4_llm/
 ├── ops.py                     # Hardware-agnostic API: quantize_mxfp4/dequantize_mxfp4/matmul_mxfp4
 ├── hadamard.py                # RandomHadamard, RandomSignGenerator, fast_hadamard_transform
-├── nn/linear.py               # MXFP4Linear, MXFP4FusedLNLinear, MXFP4GeluLinear (+ MXFP4LinearCachedFunction)
+├── nn/linear.py               # MXFP4Linear, mxfp4_gelu_mlp, MXFP4ParallelLinears, MXFP4FusedLNLinear,
+│                              # MXFP4GeluLinear, gradient sinks (+ MXFP4LinearCachedFunction)
 └── backends/
     ├── __init__.py            # detect_backend(): compute cap >= 10 → blackwell, else fallback
     ├── blackwell.py           # Low-level API + JIT loader; the file to read first
@@ -227,20 +239,29 @@ python/mxfp4_llm/
     ├── blackwell_utils.py     # to_blocked() — standalone TMEM scale swizzle
     └── fallback.py            # microxcaling software emulation (optional)
 
+csrc/common/
+├── mxfp4_format.h                   # the format constants (block size, E2M1_EMAX, FP4_MAX_NORMAL)
+└── scales.cu                        # JIT: E8M0 scale computation
+
 csrc/cuda/blackwell/
 ├── quantize_native_fp4.cu           # pre-built .so: hardware cvt.rn.satfinite.e2m1x2.f32
 ├── layernorm_quantize_fused.cu      # pre-built .so: LN + quantize + swizzle in one kernel
+├── quantize_native_bindings.cpp     # pre-built .so: its PyBind11 bindings
 ├── quantize_optimized.cu            # JIT: software nearest
-├── quantize_stochastic_optimized.cu # JIT: software stochastic (single-pass, 16x faster than two-step)
-├── quantize_dual_output.cu          # JIT: one read → row-major + col-major FP4 (fwd cache, backward, sync_weights)
+├── quantize_stochastic_optimized.cu # JIT: software stochastic (single-pass)
+├── stochastic_round.cu              # JIT: the two-step stochastic and dither-scale kernels (software path)
+├── quantize_dual_output.cu          # JIT: one read → row-major + col-major FP4; v3, the fallback for v4
+├── quantize_dual_output_v4.cu       # JIT: the default dual-output kernel (fwd cache, backward, sync_weights)
 ├── to_blocked.cu                    # JIT: standalone TMEM swizzle
 ├── fp4_matmul.cu                    # JIT: dequant + BF16 matmul
-├── fp4_gemm/fp4_gemm.cu             # JIT: CUTLASS FP4×FP4 GEMM + fused-epilogue variants
+├── fp4_gemm/fp4_gemm.cu             # JIT: CUTLASS FP4×FP4 GEMM, its variants and fused epilogues
+├── fp4_gemm/fp4_gemm_configs.cu     # not compiled or included by anything: early tile-configuration notes
+├── fp4_gemm/README.md               # the GEMM's operands, variants and tile order
 ├── hadamard/fwht.cu                 # JIT: Fast Walsh-Hadamard Transform
 └── bindings.cpp                     # PyBind11 for all JIT kernels
 ```
 
-The package imports as **`mxfp4_llm`**, not `mxfp4`. The public inference library `moiz-mxfp4` claims `mxfp4`, and both used to collide -- it ships `mxfp4/backends.py` (a module) where this ships `mxfp4/backends/` (a package), so whichever landed later on `sys.path` won and neither worked. LLM_Project needs both at once, so this one was renamed to match its distribution name.
+The package imports as **`mxfp4_llm`**, not `mxfp4`. The public inference library `moiz-mxfp4` claims `mxfp4`, and both used to collide -- it ships `mxfp4/backends.py` (a module) where this ships `mxfp4/backends/` (a package), so whichever landed later on `sys.path` won and neither worked. The training project needs both in one process, so this one imports as `mxfp4_llm` (its distribution is `moiz-mxfp4-train`).
 
 `ops.py` is the hardware-agnostic layer (default `round_mode="dither_scale"`); `backends/blackwell.py` is the Blackwell-specific layer that all the training code actually calls. New Blackwell functionality goes in `blackwell.py`, not `ops.py`.
 
@@ -254,7 +275,9 @@ The package imports as **`mxfp4_llm`**, not `mxfp4`. The public inference librar
 | `matmul_native_gelu_fp4_out()` | GEMM + GELU + FP4 output in one epilogue | MLP first linear; backward must recompute pre-GELU via BF16 GEMM |
 | `matmul_with_fp4_weights()` | quantize activations only, pre-quantized weights | Inference with `quantize_weights()` |
 
-The raw kernel `kernels.fp4_gemm(packed_a, packed_b, scales_a, scales_b, M, K, N)` expects **A row-major `[M, K]` and B stored as `[N, K]`** (i.e. already transposed for column-major B). Getting this wrong produces silently wrong results, not an error — this is the most common source of bugs when adding a new GEMM call site.
+The raw kernel `kernels.fp4_gemm(packed_a, packed_b, scales_a, scales_b, M, K, N)` expects **A row-major `[M, K]` and B stored as `[N, K]`** (i.e. already transposed for column-major B). Getting this wrong produces silently wrong results, not an error — this is the most common source of bugs when adding a new GEMM call site. `fp4_gemm(..., out=C, beta=1.0)` accumulates into an existing BF16 tensor (`C = A·B + beta·C`), which is how gradient sinks sum weight gradients.
+
+On data-center Blackwell the GEMM has several builds (`fp4_gemm_set_variant`, `MXFP4_GEMM_VARIANT`) and takes its tile order at run time (`fp4_gemm_set_schedule`, `MXFP4_GEMM_RASTER` / `MXFP4_GEMM_SWIZZLE`). Every variant and order computes the same result; the defaults are CUTLASS's. [`csrc/cuda/blackwell/fp4_gemm/README.md`](csrc/cuda/blackwell/fp4_gemm/README.md) has the list.
 
 ### Quantization modes
 
@@ -262,7 +285,7 @@ The raw kernel `kernels.fp4_gemm(packed_a, packed_b, scales_a, scales_b, M, K, N
 |---|---|---|
 | `dither_scale` | Software GEMM path (`matmul()`, emulation) | 0.75 pre-scale + 4/3 dequant scale-back (Tseng et al., 2025); **software only** — never reaches the native kernel |
 | `nearest` | CUTLASS native GEMM, forward activations, cached weights | Standard MXFP4; what the hardware expects |
-| `stochastic` | Backward gradient quantization | v4 (default) rounds between true E2M1 neighbours: hardware `cvt.rs` on sm_100a, exact software elsewhere. **v3 (and `quantize_native_fp4.cu`) is biased for \|x/scale\| >= 2**: fixed +-0.25 dither, so [2,4) keeps a +-0.20 bias and [4,6] is round-to-nearest. At 114M / 10k steps fixing it moved the loss within noise |
+| `stochastic` | Backward gradient quantization | v4 (default) rounds between true E2M1 neighbours: hardware `cvt.rs` on sm_100a and sm_103a, exact software elsewhere. **v3 (and `quantize_native_fp4.cu`) is biased for \|x/scale\| >= 2**: fixed +-0.25 dither, so [2,4) keeps a +-0.20 bias and [4,6] is round-to-nearest. At 114M / 10k steps fixing it moved the loss within noise |
 
 `matmul_native()` and the fused-output variants **silently override `dither_scale` → `nearest`** — intentional, since dither breaks the CUTLASS block-scale format. `quantize(use_native=True)` only takes the native path for `nearest`/`stochastic`; `dither_scale` always falls through to the JIT software kernel.
 
@@ -275,7 +298,7 @@ FP4 step time by itself, with the hardware-SR unbiasedness tests passing.
 It covers whole 128x128 plain / 64x128 GELU tiles without RHT and falls back to
 v3 (`quantize_dual_output.cu`) otherwise. `MXFP4_DUAL_KERNEL=v3` restores v3
 everywhere. `MXFP4_SR_IMPL=auto|hw|sw` picks v4's rounding;
-`auto` uses the calibrated hardware `cvt.rs` on sm_100a. Tests switch
+`auto` uses the calibrated hardware `cvt.rs` on sm_100a and sm_103a. Tests switch
 in-process with `kernels.dual_set_kernel(3|4)` / `dual_set_sr(...)`.
 `dual_config()` reports what is in effect. The v3 controls
 (`MXFP4_DUAL_TILE_POLICY`, `_TN_MULT`, `_WIDE_LOADS`, `_BIT_SCALE`) do not
@@ -289,6 +312,35 @@ rounding noise every step. v4's fused GELU and GELU-backward use `tanh.approx` b
 (`MXFP4_GELU=fast`): 17% faster on B200. Values change by ~5e-4 relative, and
 the 10k-step 114M C4 loss delta was +0.1012 vs +0.1118 exact (within noise).
 `MXFP4_GELU=exact` (or `dual_set_gelu(0)`) restores v3-identical values.
+`MXFP4_GELU_STAGE=bf16` (or `dual_set_gelu_stage`) stages the fused-GELU
+kernels' values as BF16 instead of FP32; it needs whole 128x128 tiles and is
+off by default (`f32`). `docs/STOCHASTIC_ROUNDING.md` covers the rounding.
+
+### Runtime switches
+
+Every environment variable the engine reads. The kernel switches are read once,
+at first use; the two marked *import* are read when `mxfp4_llm.nn.linear` is
+imported. The default is listed first.
+
+| Variable | Values | What it selects |
+|---|---|---|
+| `MXFP4_DUAL_KERNEL` | `v4`, `v3` | The dual-output quantizer (`dual_set_kernel`) |
+| `MXFP4_SR_IMPL` | `auto`, `hw`, `sw` | v4's stochastic rounding (`dual_set_sr`); `hw` raises where `cvt.rs` is unavailable |
+| `MXFP4_GELU` | `fast`, `exact` | v4's fused GELU: `tanh.approx`, or v3-identical values (`dual_set_gelu`) |
+| `MXFP4_GELU_STAGE` | `f32`, `bf16` | Staging of the fused-GELU kernels (`dual_set_gelu_stage`) |
+| `MXFP4_GEMM_VARIANT` | `default`, `nosrc`, `lean4`, `lean8`, `direct`, `lean8s`, `lean6s`, `directs`, `nosrcd`, `ultra`, `ultratma` | The GEMM build (`fp4_gemm_set_variant`); consumer Blackwell accepts only `default`, and the last two need a B300 |
+| `MXFP4_GEMM_RASTER`, `MXFP4_GEMM_SWIZZLE` | `heuristic`, `m`, `n`; `1`, `2`, `4`, `8`, `16` | The GEMM's tile order (`fp4_gemm_set_schedule`) |
+| `MXFP4_GRADW_MIN_PARAMS` (*import*) | `0`, any integer | Smallest `out_features * in_features` that takes the FP4 grad-weight path |
+| `MXFP4_COMPILE_BOUNDARY` (*import*) | `trace`, `opaque` | Whether `torch.compile` traces into the native layers |
+| `MXFP4_DUAL_TILE_POLICY` | unset, `profiled` | v3 only: the 64x64 tile at the shapes B200 counters favoured |
+| `MXFP4_DUAL_TN_MULT` | unset, `1`, `2` | v3 only: force the 64x64 or the 64x128 tile |
+| `MXFP4_DUAL_WIDE_LOADS` | `preload`, `stream` | v3 only: load staging of the wide tile (no gain on B200) |
+| `MXFP4_DUAL_BIT_SCALE` | `0`, `1` | v3 only: bit-based scale selection (no gain on B200) |
+| `MXFP4_GEMM_VERBOSE` | unset, any value | Print each GEMM shape's configuration and workspace size once, to stderr |
+| `MXFP4_CUDA_LINEINFO` | unset, `1` | Build the JIT kernels with `-lineinfo`, for Nsight Compute |
+
+`CUDA_HOME` (or `CUDA_PATH` for `setup.py`) locates the toolkit, and
+`TORCH_EXTENSIONS_DIR` the JIT cache.
 
 ### Fused TMEM scale swizzle (`scale_cols=`)
 
@@ -318,6 +370,11 @@ It owns the members' FP4 cache but not their parameters:
 - the first member's `sync_weights()` refreshes it;
 - calling a member directly raises.
 
+Opt-in paths, all off by default:
+- `MXFP4Linear(..., reuse_weight_cache=True)` reuses the FP4 cache's storage on every `sync_weights()` instead of allocating. Call `sync_weights()` only after every backward that used the previous cache: the buffers are overwritten in place, and a backward that still needs them raises.
+- `MXFP4_COMPILE_BOUNDARY=opaque`, set before the package is imported, keeps the native layers out of `torch.compile`'s tracing while the surrounding model still compiles.
+- Gradient sinks (`attach_grad_sinks(module)`, then `set_grad_sink_mode("assign" | "add")` before each `loss.backward()`) make the grad-weight GEMM write straight into `weight.grad`, accumulating in its FP32 accumulator, so autograd adds nothing. `tests/test_grad_sink.py` shows the protocol.
+
 For building an MLP block, prefer `mxfp4_gelu_mlp()` over constructing two `MXFP4Linear`s around an `F.gelu` — see **Building a model on this package** above. It fuses the activation into both directions' quantize kernels and is worth 0.46x of end-to-end speedup at 70B, most of which is not recoverable by any kernel change.
 
 Autograd functions:
@@ -339,11 +396,11 @@ Forward and backward must compute this gate identically — forward caches the t
 
 ### Correctness invariants
 
-- **`nearest` for forward** (activations and cached weights). Stochastic rounding on activations adds noise with no unbiasedness benefit — only gradients benefit. `MXFP4Linear.sync_weights()` and its forward hard-code `nearest` regardless of `round_mode`; `MXFP4FusedLNLinear.sync_weights()` still passes `self.round_mode`.
+- **`nearest` for forward** (activations and cached weights). Stochastic rounding on activations adds noise with no unbiasedness benefit — only gradients benefit. `MXFP4Linear` and `MXFP4FusedLNLinear` hard-code `nearest` in `sync_weights()` regardless of `round_mode`, and `MXFP4Linear` does in its forward too.
 - **`stochastic` for backward** grad_output quantization — this is the correctness-critical path for unbiased gradients per the paper.
 - **Nibble order**: the quantize kernels and the `fp4_gemm` mainloop pack even element → HIGH nibble; the CUTLASS block-scale epilogue packs even → LOW. `matmul_native_fp4_out()` and `matmul_native_gelu_fp4_out()` therefore swap nibbles on their output before returning. Any new fused-epilogue kernel needs the same swap.
 - **RHT**: `RandomHadamard` applies FWHT + random ±1 signs before quantization; signs are cached per tensor dimension in `RandomSignGenerator`.
-- **MXFP4 format**: E2M1 elements (4-bit) packed two per byte, E8M0 scales (8-bit), 32-element blocks per OCP MX spec. The block scale is `2^(floor(log2(absmax)) - E2M1_EMAX)` with `E2M1_EMAX = 2`, which lands a block's absmax near E2M1's top magnitude (6.0) rather than near 1.0. Without the offset the quantizer only reaches five of the format's eight magnitudes — worth 5-7 dB of SQNR, and it was the cause of the convergence gap. `FP4_MAX_NORMAL` is 6.0, not 3.0. Both live in `csrc/common/mxfp4_format.h`; changing them means rebuilding **both** the JIT kernels and the pre-built `.so` (`pip install -e .`), or the cross-path consistency tests will fail — correctly.
+- **MXFP4 format**: E2M1 elements (4-bit) packed two per byte, E8M0 scales (8-bit), 32-element blocks per OCP MX spec. The block scale is `2^(floor(log2(absmax)) - E2M1_EMAX)` with `E2M1_EMAX = 2`, one power of two higher when the absmax would otherwise exceed 6 after scaling. That lands a block's absmax in (3, 6], near E2M1's top magnitude, rather than near 1.0. Without the offset the quantizer only reaches five of the format's eight magnitudes — worth 5-7 dB of SQNR, and it was the cause of the convergence gap. `FP4_MAX_NORMAL` is 6.0, not 3.0. Both live in `csrc/common/mxfp4_format.h`; changing them means rebuilding **both** the JIT kernels and the pre-built `.so` (`pip install -e .`), or the cross-path consistency tests will fail — correctly.
 
 ## External Dependencies
 
@@ -354,4 +411,4 @@ Forward and backward must compute this gate identically — forward caches the t
 
 ## Documentation Map
 
-Current: `README.md`, `BENCHMARKS.md`, `TRAINING_PERFORMANCE.md`, `STOCHASTIC_ROUNDING_EXPLAINED.md`, `csrc/cuda/blackwell/fp4_gemm/README.md`. How this engine behaves inside a full model (the speedup tables, accuracy runs, and the session records that BENCHMARKS.md cites) is in the companion training project, LLM_Project (`MXFP4_STACK.md`, `ISSUES.md`, `benchmarks/`). That project is internal and unreleased; the README's Results section summarizes its numbers and says so. The development logs of earlier phases are not part of this repository.
+Current: `README.md`, this file, `docs/BENCHMARKS.md` (measured numbers), `docs/TRAINING_PERFORMANCE.md` (the analysis), `docs/STOCHASTIC_ROUNDING.md` (how gradients are rounded), `csrc/cuda/blackwell/fp4_gemm/README.md` (the GEMM) and `scripts/README.md` (the benchmark and profiling scripts). How this engine behaves inside a full model (the speedup tables, accuracy runs, and the session records that BENCHMARKS.md cites) is in the companion training project, LLM_Project (`MXFP4_STACK.md`, `ISSUES.md`, `benchmarks/`). That project is internal and unreleased; the README's Results section summarizes its numbers and says so. The development logs of earlier phases are not part of this repository.

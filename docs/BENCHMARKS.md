@@ -1,4 +1,22 @@
-# Benchmark Results
+# Benchmark results
+
+Measured kernel and training-step numbers for the engine, newest first. The
+analysis that goes with them is in
+[`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md).
+
+How to read the records:
+- **Each section is a record as of its date.** Where a later result supersedes
+  an earlier one, the later section is above it. Words such as "estimated",
+  "pending" and "unmeasured" describe that date.
+- **The hardware is in each heading**: B200, B300 or an RTX 5090 Laptop GPU.
+  Numbers do not transfer between them.
+- **Whole-model sections** (those that name 114M, 808M or a model class) were
+  measured with an internal, unreleased training project built on this engine.
+  Paths that start with `LLM_Project/`, the `b200_*` / `b300_*` archive names
+  and commit hashes refer to that project's records and to this engine's
+  private development history. They are not in this repository.
+- **FFN-block and kernel sections** come from this repository's scripts:
+  [`scripts/README.md`](../scripts/README.md) lists them.
 
 ## B300 (Blackwell Ultra, sm_103a), first run (2026-12-02)
 
@@ -97,8 +115,8 @@ v3/v4/v3/v4 fresh processes. Medians in ms:
 Engine suite: 204 passed / 1 skipped both with v4 forced and at the v3
 default. The v3-specific tile tests now pin `MXFP4_DUAL_KERNEL=v3` in their
 subprocesses. B200 uses the hardware `cvt.rs` path, which this machine cannot
-execute (`sm_120a` rejects `.rs`). The B200 result is pending; see
-`TRAINING_PERFORMANCE.md` for the counter-based rationale and the v3
+execute (`sm_120a` rejects `.rs`). The B200 result is the section above;
+`TRAINING_PERFORMANCE.md` has the counter-based rationale and the v3
 stochastic-rounding bias.
 
 ## Wide-stream B200 sweep: narrow policy remains best (2026-09-24)
@@ -175,7 +193,7 @@ architecture default; `MXFP4_DUAL_TN_MULT=1/2` still forces an explicit tile.
 Older 65,536-token B200 measurements favored the wider tile: this policy does
 not apply there. Exact packed-byte equality across tile variants was already
 verified, and policy dispatch has a separate test. **No whole-model speedup is
-claimed until the paired B200 sweep runs.**
+claimed until the paired B200 sweep runs.** (It ran: the section above.)
 
 ## B200 quantization codegen and counter collection (2026-09-23)
 
@@ -256,15 +274,6 @@ nearest-mode RNG draws mean a whole training trajectory is not bit-identical
 under the same initial seed alone. The existing stochastic backward is retained.
 Both the training-engine and LLM_Project checkouts must be updated together.
 
-For analysis of training performance, bottlenecks, and optimization roadmap see [TRAINING_PERFORMANCE.md](TRAINING_PERFORMANCE.md).
-
----
-
-Performance measurements for software vs native FP4 quantization.
-Run via `python scripts/compare_software_vs_native_fp4.py`.
-
----
-
 ## RTX 5090 Laptop GPU — 2026-09-06 (scale-buffer zero-fill predicate; custom-op experiment)
 
 Whole-model numbers, not the FFN harness: 114M GELU transformer from LLM_Project,
@@ -296,6 +305,33 @@ per-call overhead across ~70 kernel calls a step. Graph breaks are not a lever
 for this model. Not kept. The `.item()` in the stochastic-rounding seed is the
 *first* break dynamo reports and never the real one; `capture_scalar_outputs`
 leaves the count at 14.
+
+## B200 — 2026-08-19 (FFN block: input gradient, GELU fused into the quantizers)
+
+`scripts/profile_full_training_step.py`: one FFN block built with
+`mxfp4_gelu_mlp()`, its input carrying a gradient, 65536 tokens. These are the
+block-level numbers to quote; the 2026-08-06 table below predates both changes.
+
+| Model | BF16 | FP4-native | Speedup |
+|---|---:|---:|---:|
+| 7B (H=4096, FFN=11008) | 28.56 ms | 13.14 ms | **2.17x** |
+| 13B (H=5120, FFN=13824) | 43.74 ms | 18.60 ms | **2.35x** |
+| 30B (H=6656, FFN=17920) | 72.36 ms | 29.54 ms | **2.45x** |
+| 70B (H=8192, FFN=28672) | 140.64 ms | 56.80 ms | **2.48x** |
+
+One instance, three configurations:
+
+| Model | Input without a gradient | Input carries a gradient | + GELU fusion |
+|---|---:|---:|---:|
+| 7B | 1.60x | 2.12x | **2.17x** |
+| 13B | 1.84x | 2.28x | **2.35x** |
+| 30B | 1.99x | 2.42x | **2.45x** |
+| 70B | 2.02x | 2.42x | **2.48x** |
+
+An MLP inside a transformer always gets an input with a gradient, so the first
+column is what the earlier harness measured, not what a model sees.
+`MXFP4_PROFILE_INPUT_GRAD=0` reproduces it. The analysis is in
+`TRAINING_PERFORMANCE.md`, "All sizes clear 2x".
 
 ## B200 — 2026-08-06 (128-bit-load quantize kernels, dual-output rewrite, gate removed)
 
@@ -430,6 +466,11 @@ Component breakdown at 70B (FP4-native): Forward 0.47s (1.83x), Backward 1.05s (
 
 ## RTX 5090 Laptop GPU — 2026-03-12 (v3 + fused LN, full benchmark)
 
+This section and the March sections below compare software and native FP4
+quantization with `scripts/compare_software_vs_native_fp4.py`. Rows marked
+"estimated" are the software row minus the measured quantization saving,
+not a training run.
+
 Kernel versions: `quantize_native_fp4.cu` v3 (`BLOCKS_PER_WARP=4` pipeline) + `layernorm_quantize_fused.cu`.
 
 ### Microbenchmark — Single Quantization Operation
@@ -513,7 +554,7 @@ Fused LN savings vs separate LN: **2.27 ms/step** + **1.61 GB** memory.
 
 ---
 
-## RTX 5090 Laptop GPU — 2025-03-12 (v3: pipelined 4 blocks/warp)
+## RTX 5090 Laptop GPU — 2026-03-12 (v3: pipelined 4 blocks/warp)
 
 Kernel version: `quantize_native_fp4.cu` v3 (`BLOCKS_PER_WARP=4` software pipeline).
 
@@ -538,7 +579,7 @@ Quantization overhead savings per step: ~11.01 ms.
 
 ---
 
-## RTX 5090 Laptop GPU — 2025-03-12 (Option 2: Fused LayerNorm + Quantize)
+## RTX 5090 Laptop GPU — 2026-03-12 (Option 2: Fused LayerNorm + Quantize)
 
 Kernel version: `layernorm_quantize_fused.cu` (single kernel: LN stats in shared memory → FP4 output, no BF16 HBM write).
 
@@ -554,7 +595,7 @@ Kernel version: `layernorm_quantize_fused.cu` (single kernel: LN stats in shared
 
 ---
 
-## RTX 5090 Laptop GPU — 2025-03-11 (v2: warp broadcast, single block/warp)
+## RTX 5090 Laptop GPU — 2026-03-11 (v2: warp broadcast, single block/warp)
 
 Kernel version: `quantize_native_fp4.cu` v2 (all-32-threads-active + warp broadcast for both deterministic and stochastic kernels).
 
@@ -579,7 +620,7 @@ Quantization overhead savings per step: ~4.69 ms.
 
 ---
 
-## B200 — 2025-03-11 (partial — before stochastic kernel warp broadcast fix)
+## B200 — 2026-03-11 (partial — before stochastic kernel warp broadcast fix)
 
 Kernel version: `quantize_native_fp4.cu` v2 (all-32-threads-active; deterministic kernel had warp broadcast, stochastic kernel still used `__shared__` + `__syncwarp()`).
 
