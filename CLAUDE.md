@@ -354,4 +354,4 @@ Forward and backward must compute this gate identically — forward caches the t
 
 ## Documentation Map
 
-Current: `README.md`, `BENCHMARKS.md`, `TRAINING_PERFORMANCE.md`, `STOCHASTIC_ROUNDING_EXPLAINED.md`, `csrc/cuda/blackwell/fp4_gemm/README.md`. How this engine behaves inside a full model (the speedup tables, accuracy runs, and the session records that BENCHMARKS.md cites) is in the companion training project, LLM_Project: `MXFP4_STACK.md`, `ISSUES.md` and `benchmarks/`. The development logs of earlier phases are not part of this repository.
+Current: `README.md`, `BENCHMARKS.md`, `TRAINING_PERFORMANCE.md`, `STOCHASTIC_ROUNDING_EXPLAINED.md`, `csrc/cuda/blackwell/fp4_gemm/README.md`. How this engine behaves inside a full model (the speedup tables, accuracy runs, and the session records that BENCHMARKS.md cites) is in the companion training project, LLM_Project (`MXFP4_STACK.md`, `ISSUES.md`, `benchmarks/`). That project is internal and unreleased; the README's Results section summarizes its numbers and says so. The development logs of earlier phases are not part of this repository.

@@ -25,6 +25,17 @@ affiliated with or endorsed by Amazon or NVIDIA.
 
 ## Results
 
+> **Where the whole-model numbers come from.** Every model-level result in this
+> README (speedups, scaling, context length, accuracy) was measured by training
+> an internal, unreleased LLM: a private codebase built on this package, with
+> dense-attention, Gated DeltaNet and hybrid models trained on C4. That model
+> and its training code are not public and may not be released, so these
+> results cannot be reproduced from this repository alone.
+> [`BENCHMARKS.md`](BENCHMARKS.md) and
+> [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md) cite its session records
+> by path (`LLM_Project/...`); those records are private too. The kernel-level
+> numbers in `BENCHMARKS.md` can be reproduced with this repository's scripts.
+
 Whole training steps against BF16 on the same GPU, with every linear layer in
 MXFP4 (MLP, attention projections, LM head) and real C4 tokens:
 
@@ -45,10 +56,84 @@ MXFP4 (MLP, attention projections, LM head) and real C4 tokens:
   MLPs in FP4. It has not been measured above ~200M parameters or past 10k
   steps.
 
+### Scaling with model size
+
+B200, context 2048, 131k tokens per optimizer step:
+
+| Model class | Width | Layers | Parameters | Speedup, 2026-11-30 kernels | Speedup, current kernels |
+|---|---:|---:|---:|---:|---:|
+| 0.35B | 1024 | 24 | 0.32B | 1.41× | |
+| 1.3B | 2048 | 24 | 1.2B | 1.75× | |
+| 3B | 3072 | 32 | 3.3B | 1.97× | |
+| 7B | 4096 | 32 | 5.8B | 2.16× | **2.24×** |
+| 13B | 5120 | 40 | 11.3B | 2.23× | |
+| 20B | 6144 | 48 | 19.3B | 2.39× | |
+| 70B | 8192 | 80 | 56.8B | 2.46× | **2.69×** |
+| 175B | 12288 | 96 | 152.8B | 2.36× | |
+
+- **Width drives the speedup, not depth.** At width 4096 it measured 2.21× /
+  2.19× / 2.16× at 4 / 12 / 24 layers.
+  - Smaller models gain less because their GEMMs are a smaller share of the
+    step: attention, norms, the loss and the optimizer cost both precisions
+    the same.
+  - Past the 70B class it stops growing. Both precisions run at the 1000 W
+    power limit at every size from 808M up, and as matmuls fill more of the
+    step, MXFP4's clock sinks toward BF16's.
+- **Method:** only the 0.35B row ran at full depth. Larger models do not fit on
+  one GPU, so each width was measured at two depths and the per-layer cost
+  extended to full depth. Checked against a complete 4.4B model: 2.18×
+  predicted, 2.16× measured.
+- **Current kernels** were re-measured on 2026-12-01 with the settings the
+  training runs use: `MXFP4_GEMM_VARIANT=nosrc`, `MXFP4_GEMM_RASTER=m`,
+  `MXFP4_GEMM_SWIZZLE=8` and `MXFP4_GELU_STAGE=bf16`. The other rows predate
+  those settings and were not re-measured.
+- **B300:** at the 70B class it measured 2.78× with the B200 kernels and 3.10×
+  with its own (`MXFP4_GEMM_VARIANT=ultra`).
+- **Across GPUs:** data parallel on 2× B200 kept 96.8-99.1% of linear scaling at
+  808M and 4.4B, in both precisions. FSDP `FULL_SHARD` trains correctly but
+  runs without CUDA graphs and scales worse; use it only for models that do not
+  fit on one GPU.
+
+### Longer context
+
+Attention's own products (Q·Kᵀ and the product with V) stay in BF16: this
+engine has no FP4 attention. They cost both precisions the same time, so the
+speedup falls as context grows. At the 70B-class width:
+
+| Context | Speedup, full depth (2026-11-30 / current) | BF16 ms/step, 6 layers | MXFP4 ms/step, 6 layers |
+|---:|---:|---:|---:|
+| 2048 | 2.46× / **2.69×** | 2878 | 1068 |
+| 4096 | 2.35× / **2.56×** | 2955 | 1146 |
+| 8192 | 2.21× / **2.38×** | 3126 | 1299 |
+
+From 2k to 8k the BF16 step grows 9% and the MXFP4 step 22%. The step times
+are with the current kernels.
+
+Layers whose cost grows more slowly with context keep the speedup. Per layer,
+B200, width 8192. With a bounded span, each token attends its own chunk of
+W = 1024 tokens and the chunk before:
+
+| Context | Dense attention | Attention, bounded span (W = 1024) | Gated DeltaNet |
+|---:|---:|---:|---:|
+| 2048 | 2.59× | 2.59× (same computation) | 2.22× |
+| 8192 | 2.30× | not run | 2.21× |
+| 32768 | 1.73× | 2.25× | 2.13× |
+
+- **A hybrid holds it at 32k.** Three Gated DeltaNet layers per bounded
+  attention layer, at a context of 32768, measured 1.87× / 2.07× / 2.15× at
+  the 7B / 20B / 70B classes (full-depth fits). On B300 the 70B class measured
+  2.43× with the B200 kernels.
+- **One 1,048,576-token sequence trains on one B200.** This was a 0.35B hybrid,
+  all 24 layers, with activation recomputation: 1.31× (BF16 175k tokens/s,
+  MXFP4 230k) at 132 / 145 GB peak memory.
+- **What MXFP4 covers there:** in the Gated DeltaNet layers, MXFP4 covers the
+  projections and the MLP. The recurrence runs in 16/32-bit in both
+  precisions, on fla's kernels for the numbers above. FlashQLA's kernels run it
+  2.5-2.7× faster on B200 and lift the 70B-class hybrid (4 layers) from 2.40×
+  to 2.56×.
+
 Kernel-level numbers are in [`BENCHMARKS.md`](BENCHMARKS.md), and the step
-analysis in [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md). The
-whole-model measurements were made with the companion training project
-(LLM_Project), whose session records those documents cite.
+analysis in [`TRAINING_PERFORMANCE.md`](TRAINING_PERFORMANCE.md).
 
 ## What's in it
 
