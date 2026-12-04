@@ -109,7 +109,10 @@ neighbours with `float_to_fp4_e2m1_stochastic` (`csrc/common/mxfp4_format.h`),
 like v4, with a uniform number per element. Before that they rounded to the
 nearest integers and then encoded with a function that wrote 4 and 5 as 6:
 unbiased below 4, but the mean of q(4.41) was 6.0 (block scale 1; the record
-is in `TRAINING_PERFORMANCE.md`, Part 3). The training layers never ran them.
+is in `TRAINING_PERFORMANCE.md`, Part 3). The training layers reach them only
+in an install without the pre-built extension (`blackwell.py` warns at
+import), and then only in their single-output branch; `quantize_dual_output`
+never uses them.
 
 What this means in practice:
 

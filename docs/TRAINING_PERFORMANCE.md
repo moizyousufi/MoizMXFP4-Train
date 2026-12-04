@@ -53,7 +53,7 @@ them.
   [`STOCHASTIC_ROUNDING.md`](STOCHASTIC_ROUNDING.md). Until 2026-12-03 the
   software codec (`dequantize()`, the software quantize kernels, `dither_scale`)
   used the wrong E2M1 values; the training path converts in hardware and was
-  not affected:
+  not affected, except in an install without the pre-built extension:
   [The software E2M1 codec](#the-software-e2m1-codec-disagreed-with-the-hardware-2026-12-03).
 - **Measured and not kept:**
   - an 8-bit optimizer, 2.3x slower than AdamW on B200
@@ -855,11 +855,16 @@ corrected everywhere else:
 
 **What it affected**: `dequantize()` / `dequantize_mxfp4()`, the software
 `matmul()`, the `dither_scale` mode, and `quantize()` with `use_native=False`
-or without the pre-built extension. **What it did not**: the training path.
-`quantize_dual_output` (v3 and v4) and `quantize_native()` convert with the
-hardware `cvt`, and the FP4 GEMM decodes in the tensor cores, so every
+or without the pre-built extension. **What it did not**: the training path as
+installed. `quantize_dual_output` (v3 and v4) and `quantize_native()` convert
+with the hardware `cvt`, and the FP4 GEMM decodes in the tensor cores, so every
 published speedup and every accuracy result, all measured on the native path,
-stands. The software path's published numbers (the "FP4-sw" column above) are
+stands. The exception is an install without the pre-built extension:
+`blackwell.py` warns at import, and `MXFP4Linear` then quantizes its weight
+cache, and the gradients of its single-output branch, with the software
+kernels, so a model trained that way before the fix trained on wrong values.
+None of the training project's 45 run logs that record the import shows that
+warning. The software path's published numbers (the "FP4-sw" column above) are
 timings.
 
 Measured on the RTX 5090 Laptop, codes decoded with OCP E2M1 (what the tensor
