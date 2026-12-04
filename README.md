@@ -137,6 +137,43 @@ W = 1024 tokens and the chunk before:
   2.5-2.7× faster on B200 and lift the 70B-class hybrid (4 layers) from 2.40×
   to 2.56×.
 
+### Against 8-bit training
+
+MXFP4 is faster than 8-bit training but loses more quality per token, so the
+fair comparison is speed to the same loss: the speedup over BF16, times how
+many BF16 tokens each of the recipe's tokens is worth. Speeds below are from
+one B200; the token values come from 114M models trained 10k steps on C4 and
+scored on held-out text (2026-12-03). The 8-bit recipes are torchao 0.18's,
+on the same trainer. MXFP8 is NVIDIA's recipe: E4M3 everywhere, 32-element
+blocks.
+
+| Recipe | Loss vs BF16 | 7B class: speed | to equal loss | 70B class: speed | to equal loss |
+|---|---:|---:|---:|---:|---:|
+| MXFP8, every linear layer | +0.001 | 1.35× | 1.34× | 1.51× | 1.50× |
+| MXFP4, every linear layer | +0.132 | 2.24× | 1.52× | 2.70× | 1.83× |
+| MXFP4 MLPs, MXFP8 attention and LM head | +0.020 | 1.94× | **1.75×** | 2.31× | **2.08×** |
+
+- **MXFP4 in the MLPs with MXFP8 elsewhere** was the fastest way to a given
+  loss at every shape from 0.35B up, on the B200 and on an RTX 5090 Laptop
+  (whole-model speeds measured there too). In FP4 the LM head alone
+  costs about as much loss as all the attention projections together (about
+  +0.056 each): MXFP4 in the MLPs and head lost +0.075.
+- **Against a perfect FP8.** If conversion cost nothing, FP8 would reach an
+  estimated 1.58-1.66× (7B class) and 1.70-1.94× (70B class) speed, from this
+  B200's measured matmul times. The mixed recipe beats that to equal loss;
+  MXFP4 in every layer only ties it.
+- **Small models:** on a B200 no 8-bit recipe beats BF16 at 0.35B or below.
+  To equal loss the mixed recipe gains 13% at 0.35B, and at 114M nothing beats
+  BF16.
+- **NVFP4's format** (16-element blocks with finer scales) cut MXFP4's added
+  loss from +0.130 to +0.071, measured in emulation with the same recipe. This
+  engine does not implement NVFP4.
+- **Limits:** the token values were measured at 114M over 82M tokens, one run
+  per recipe. Repeat runs of one recipe differed by up to 0.011 at the same
+  step, so differences under about 0.01 are not resolved. Each token value is
+  an upper bound, because BF16's loss at the crossing point is mid-schedule.
+  FP8 here is torchao's; Transformer Engine was not measured.
+
 Kernel-level numbers are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and
 the step analysis in
 [`docs/TRAINING_PERFORMANCE.md`](docs/TRAINING_PERFORMANCE.md).

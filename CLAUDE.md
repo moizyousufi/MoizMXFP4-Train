@@ -207,8 +207,12 @@ the **LM head** is worth +0.26x speed for +0.050 nats, the best on the board
 because it is one large GEMM (`vocab % 32 == 0`; pad 50257 → 50304). The
 **attention projections** are many small GEMMs and cost about the same loss for
 a third of the speed, so take them only if you need the last fraction (GQA's k/v
-are narrower and constrain separately). The score matmuls remain the one GEMM
-term FP4 does not reach — a batched FP4
+are narrower and constrain separately). That trade was measured on the laptop
+at 114M. Counted as speed to the same loss on B200 (2026-12-03,
+`docs/BENCHMARKS.md`), full coverage beats MLP + head at the 7B and 70B classes
+(1.52x / 1.83x against 1.38x / 1.50x), and the best recipe keeps MXFP4 in the
+MLPs only, with attention and head in MXFP8 (torchao): 1.75x / 2.08x. The
+score matmuls remain the one GEMM term FP4 does not reach — a batched FP4
 attention with backward, which no repo here has. Sparse attention (QSA in
 LLM_Project) caps that term at long sequence and lifts the 8K ratio 1.56x →
 1.78x. The full accounting and ranked levers are in `LLM_Project/ISSUES.md`;

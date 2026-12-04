@@ -18,6 +18,83 @@ How to read the records:
 - **FFN-block and kernel sections** come from this repository's scripts:
   [`scripts/README.md`](../scripts/README.md) lists them.
 
+## MXFP4 against 8-bit training, B200 and RTX 5090 Laptop (2026-12-03)
+
+Record `LLM_Project/benchmarks/20261203_fp8_vs_mxfp4.md`. Every recipe on the
+same trainer (compiled, the whole step a CUDA graph, FP32 master weights, real
+C4 tokens), chosen per layer group: the MLPs, attention's projections, the LM
+head. The 8-bit recipes are torchao 0.18's: MXFP8 is NVIDIA's (E4M3
+everywhere, 32-element blocks, scales rounded up); FP8 has one scale per tensor
+(E5M2 gradients) or per row. "Mixed" is MXFP4 in the MLPs with MXFP8 attention
+and head.
+
+**Speed, B200** (8 x 2048-token micro-batches, 8 per step; the 7B and 70B
+classes fitted from two depths each, as the scaling tables are):
+
+| Recipe | 0.35B | 7B class | 70B class |
+|---|---:|---:|---:|
+| MXFP4, every linear layer | 1.44x | 2.24x | 2.70x |
+| Mixed | 1.25x | 1.94x | 2.31x |
+| MXFP4 MLPs and head | 1.35x | 1.78x | 1.95x |
+| MXFP8, every linear layer | 0.99x | 1.35x | 1.51x |
+| MXFP8, head in BF16 | 0.98x | 1.34x | 1.51x |
+| FP8 per tensor, head in BF16 | 0.90x | 1.27x | 1.51x |
+| FP8 per row, head in BF16 | 0.70x | 0.94x | 1.13x |
+
+One layer's GEMMs on the same B200 (16384 tokens, random operands) run 3.20x /
+3.32x faster than BF16 in MXFP4 at widths 8192 / 4096, against 2.14x / 2.08x
+for FP8 per tensor, 2.07x / 2.00x for MXFP8 (cuBLAS) and 1.57x / 1.54x per
+row. torchao's conversions take the rest of the 8-bit gain. Taking the BF16
+step and removing only the matmul time FP8 saves gives an estimated
+1.70-1.94x (70B class) and 1.58-1.66x (7B class) for an FP8 whose conversions
+cost nothing.
+
+**Quality**: a 114M model, 10,000 single-epoch steps of 8 x 1024 C4 tokens,
+identical seed and data order, scored on 1M held-out tokens of C4's
+validation split (RTX 5090 Laptop). The token value is how many BF16 tokens
+one of the recipe's tokens is worth. It is an upper bound: BF16 at the
+crossing point has not finished its schedule.
+
+| Recipe | Held-out loss vs BF16 | Token value |
+|---|---:|---:|
+| MXFP8, every linear layer | +0.001 | 0.99 |
+| MXFP8, head in BF16 | +0.006 | 0.97 |
+| FP8 per row | +0.010 | 0.95 |
+| Mixed | +0.020 | 0.90 |
+| FP8 per tensor | +0.024 | 0.89 |
+| MXFP4, BF16 for the last 20% of steps | +0.056 | 0.81 |
+| MXFP4, MXFP8 for the last 20% | +0.067 | 0.79 |
+| NVFP4 format, every linear layer (emulated) | +0.071 | 0.78 |
+| MXFP4 MLPs and head | +0.075 | 0.77 |
+| MXFP4, every linear layer | +0.132 | 0.68 |
+
+The emulated MXFP4 (the same recipe in PyTorch) ended at +0.130, within 0.01
+of the engine at every evaluation, which is what makes the NVFP4 line
+comparable. Each recipe ran once. The finishing arms repeat their main recipe
+until step 8,000, and those repeats differed by 0.002-0.011 at the same
+evaluation, so differences under about 0.01 (among the first three rows, for
+instance) are not resolved.
+
+**To equal loss, B200** (speed x token value):
+
+| Recipe | 0.35B | 7B class | 70B class |
+|---|---:|---:|---:|
+| Mixed | **1.13x** | **1.75x** | **2.08x** |
+| MXFP4, every linear layer | 0.98x | 1.52x | 1.83x |
+| MXFP4, MXFP8 for the last 20% | 1.04x | 1.56x | 1.84x |
+| MXFP4 MLPs and head | 1.04x | 1.38x | 1.50x |
+| MXFP8, every linear layer | 0.98x | 1.34x | 1.50x |
+| FP8 per tensor, head in BF16 | 0.80x | 1.13x | 1.34x |
+| (an FP8 with free conversions, estimated) | | 1.53-1.61x | 1.65-1.88x |
+
+At 114M on the B200 nothing beats BF16: an 8192-token step takes 10 ms, and
+MXFP4 gains 13-16% in speed while every 8-bit recipe loses. On the RTX 5090
+Laptop the mixed recipe leads at every shape, at 114M by a hair (to equal loss
+1.645x, against 1.638x for MXFP4 with an MXFP8 finish, 1.55x for MXFP4 and
+1.51x for MXFP8). The token values were measured at 114M over 82M tokens; carrying
+them to the 7B and 70B classes is an assumption. Transformer Engine's FP8 was
+not measured.
+
 ## The software E2M1 codec, RTX 5090 Laptop (2026-12-03)
 
 A correctness fix to the software path, measured before and after.
