@@ -69,3 +69,52 @@ def test_guard_does_not_fire_on_a_transposed_view():
     layer.weight = torch.nn.Parameter(layer.weight.detach().t().contiguous())
     with pytest.raises(RuntimeError, match="full weight"):
         layer.sync_weights()
+
+
+# --------------------------------------------------------------------------- #
+# FSDP2 (fully_shard): the weight outside a forward pass is a DTensor
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def mesh():
+    """A one-process group and mesh: enough to build a DTensor."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    created = not dist.is_initialized()
+    if created:
+        dist.init_process_group("gloo", store=dist.HashStore(), rank=0, world_size=1)
+    yield init_device_mesh("cuda", (1,))
+    if created:
+        dist.destroy_process_group()
+
+
+def _sharded(weight, mesh):
+    from torch.distributed.tensor import DTensor, Shard
+    return torch.nn.Parameter(DTensor.from_local(weight.detach(), mesh, [Shard(0)],
+                                                 run_check=False))
+
+
+def test_fsdp2_dtensor_weight_is_refused_by_name(mesh):
+    """A DTensor reports the whole [out, in] shape, so the shape guard passes it.
+    On two ranks, where each holds half the rows, the native quantize then read
+    past the local storage (an illegal memory access, 2026-12-05). One rank
+    holds every row and would not crash; the guard must refuse it anyway."""
+    layer = _layer()
+    layer.weight = _sharded(layer.weight, mesh)
+    assert tuple(layer.weight.shape) == (O, H)
+    with pytest.raises(RuntimeError) as exc:
+        layer.sync_weights()
+    msg = str(exc.value)
+    assert "FSDP2" in msg and "unshard()" in msg, msg
+
+
+def test_fsdp2_dtensor_weight_is_refused_in_a_fused_group(mesh):
+    """A fused Q/K/V group quantizes its members' concatenated weight: the same
+    guard, reached through the leader's sync_weights()."""
+    from mxfp4_llm.nn.linear import MXFP4ParallelLinears
+    layers = [MXFP4Linear(H, n, bias=False, device="cuda", dtype=torch.bfloat16)
+              for n in (512, 128, 128)]
+    MXFP4ParallelLinears(layers)
+    layers[1].weight = _sharded(layers[1].weight, mesh)
+    with pytest.raises(RuntimeError, match="FSDP2"):
+        layers[0].sync_weights()

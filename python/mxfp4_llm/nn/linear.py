@@ -126,6 +126,34 @@ def _native_boundary(fn):
     return torch.compiler.disable(fn) if _COMPILE_BOUNDARY == "opaque" else fn
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except ImportError:                                  # a torch without DTensor
+    _DTensor = None
+
+
+def _refuse_dtensor(weight: torch.Tensor) -> None:
+    """Refuse a weight that FSDP2 (``fully_shard``) has sharded.
+
+    Outside a forward pass FSDP2 leaves each parameter as a DTensor: it reports
+    the whole ``[out, in]`` shape, but this rank's storage holds only its own
+    rows, so a shape check passes and the native quantize reads past the end of
+    the storage (an illegal memory access, measured 2026-12-05).
+    """
+    if _DTensor is not None and isinstance(weight, _DTensor):
+        raise RuntimeError(
+            "sync_weights() got a sharded DTensor weight: under FSDP2 "
+            "(fully_shard) a parameter outside a forward pass holds only this "
+            "rank's rows of the [out, in] matrix. Unshard the FSDP module that "
+            "owns the layer first, then reshard it:\n"
+            "    owner.unshard()\n"
+            "    layer.sync_weights()\n"
+            "    owner.reshard()\n"
+            "Every rank must do this for the same modules in the same order: "
+            "unshard() is a collective."
+        )
+
+
 def _require_rht_shapes(batch_size: int, in_features: int, out_features: int) -> None:
     """RHT only works if *every* operand of a GEMM carries the same rotation.
 
@@ -286,6 +314,8 @@ class MXFP4Linear(nn.Module):
                 group.sync_weights()
             return
 
+        # FSDP2 first: its sharded weight passes the shape check below.
+        _refuse_dtensor(self.weight)
         if not self.weight.is_cuda:
             return
 
@@ -305,9 +335,11 @@ class MXFP4Linear(nn.Module):
                 f"sync_weights() needs the full weight {expected}, got "
                 f"{tuple(self.weight.shape)}.\n"
                 "Under FSDP FULL_SHARD the parameter is only whole inside a "
-                "forward pass. Refresh the cache inside a summon context:\n"
+                "forward pass. Refresh the caches inside a summon context:\n"
                 "    with FSDP.summon_full_params(model, writeback=False):\n"
-                "        sync_mxfp4_weights(model)\n"
+                "        for m in model.modules():\n"
+                "            if isinstance(m, MXFP4Linear):\n"
+                "                m.sync_weights()\n"
                 "NO_SHARD and SHARD_GRAD_OP keep parameters whole and need no "
                 "special handling."
             )
@@ -553,6 +585,8 @@ class MXFP4ParallelLinears(nn.Module):
 
     def sync_weights(self) -> None:
         """Quantize the concatenated weight in both orientations."""
+        for layer in self._members:
+            _refuse_dtensor(layer.weight)
         weight = torch.cat([layer.weight.detach() for layer in self._members], dim=0)
         out = None
         if self.reuse_weight_cache and self._weight_quantized:

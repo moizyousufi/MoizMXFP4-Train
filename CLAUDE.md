@@ -175,6 +175,15 @@ shard shapes). Gather first — `FSDP.summon_full_params(model, writeback=False)
 — and note that every rank then holds the full FP4 cache (~1 byte/param), which
 `FULL_SHARD` does not shard.
 
+Under FSDP2 (`fully_shard`) the weight outside a forward pass is a DTensor: it
+reports the whole `[out, in]` shape but holds only this rank's rows, so it
+passes the shape check. Before 2026-12-05 `sync_weights()` then handed it to
+the native quantize, which read past the rows (an illegal memory access on two
+ranks). It now raises, on the layer and on a fused group; unshard the FSDP
+module that owns the layer first (`owner.unshard(); layer.sync_weights();
+owner.reshard()`, on every rank in the same order).
+`tests/test_fsdp_sharded_weight.py` builds the DTensor on a one-process group.
+
 ### What to expect
 
 One FFN block, B200, 65536 tokens, 2026-08-19:
