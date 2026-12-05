@@ -52,14 +52,15 @@ MXFP4 (MLP, attention projections, LM head) and real C4 tokens:
   measured speedups are 2.70× (B200) and 3.07× (B300).
 - **Why not 4×:** both precisions run at the GPU's power limit, and there the
   FP4 GEMMs are 3.2-3.4× faster than BF16, not 4×.
-- **Accuracy:** at 114M-207M parameters over 10k steps of C4, MXFP4 adds
-  0.11-0.13 nats of loss with every linear layer in FP4, and 0.01 with only the
-  MLPs in FP4.
-  - The gap had not levelled off at 10k steps: with every linear layer in FP4
-    it grew by a further 0.002-0.006 nats over the last 2,000 steps of every
-    run.
-  - Nothing has been measured above ~200M parameters or past 10k steps, so the
-    cost at larger scale and longer horizons is not known.
+- **Accuracy:** MXFP4 costs some loss. On held-out C4 text it adds 0.12-0.13
+  nats with every linear layer in FP4 (114M over three seeds; 0.35B over 1.7B
+  tokens), and 0.02-0.06 with only the MLPs in FP4 and attention and the LM
+  head in MXFP8, the recipe that reached a given loss fastest
+  ([Against 8-bit training](#against-8-bit-training)).
+  - The gaps had not levelled off: at 0.35B they were still growing after
+    13,000 steps (1.7B tokens).
+  - Nothing has been measured above 0.35B parameters or past 1.7B tokens, so
+    the cost at the scale of real training is not known.
 
 ### Scaling with model size
 
