@@ -10,6 +10,8 @@ Hardware targets:
 - **Primary**: NVIDIA Blackwell — data-center `sm_100a` (B200), Blackwell Ultra `sm_103a` (B300) and consumer `sm_120a` (RTX 5090), native FP4 tensor cores via CUTLASS 4.x
 - **Emulation**: Any GPU via `microsoft/microxcaling` (software MXFP4; optional, installed separately)
 
+Formats: the engine implements the OCP MX formats (MXFP4, with MXFP8 from torchao for the layers FP4 hurts most in the recommended mixed recipe). NVIDIA's NVFP4 is out of scope; do not propose it.
+
 ## Environment
 
 The conda env is `moiz-mxfp4-train` (see `environment.yml`). Prefix Python/pip commands with `conda run -n moiz-mxfp4-train`:

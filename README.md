@@ -167,8 +167,6 @@ timed per layer (2026-12-03 to 12-05).
   training, the lead shrinks. That has not been measured.
 - **Small models:** below the 7B class nothing beats BF16 to equal loss on a
   B200 (0.91–0.94× at 0.35B).
-- **NVFP4's format** (16-element blocks with finer scales) halved MXFP4's
-  added loss in emulation at 114M. This engine does not implement NVFP4.
 - **Limits:** token values are upper bounds, because BF16's loss at the
   crossing point is mid-schedule. The mixed recipe's gap varies with the seed
   (0.02–0.05 at 114M). Transformer Engine's whole-model speeds are estimated
