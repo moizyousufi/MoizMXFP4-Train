@@ -208,10 +208,14 @@ because it is one large GEMM (`vocab % 32 == 0`; pad 50257 → 50304). The
 **attention projections** are many small GEMMs and cost about the same loss for
 a third of the speed, so take them only if you need the last fraction (GQA's k/v
 are narrower and constrain separately). That trade was measured on the laptop
-at 114M. Counted as speed to the same loss on B200 (2026-12-03,
-`docs/BENCHMARKS.md`), full coverage beats MLP + head at the 7B and 70B classes
-(1.52x / 1.83x against 1.38x / 1.50x), and the best recipe keeps MXFP4 in the
-MLPs only, with attention and head in MXFP8 (torchao): 1.75x / 2.08x. The
+at 114M. Counted as speed to the same loss on B200 (2026-12-05,
+`docs/BENCHMARKS.md`), with 114M token values full coverage beats MLP + head at
+the 7B and 70B classes (1.55x / 1.87x against 1.38x / 1.50x), and the best
+recipe keeps MXFP4 in the MLPs only, with attention and head in MXFP8
+(torchao): 1.66x / 1.97x. With 0.35B token values it is 1.44x / 1.71x, about
+level with Transformer Engine's FP8 at the 7B class and ahead at the 70B
+class. Benchmark 8-bit GEMMs on operands scaled as their quantizers would
+scale them (`scripts/bench_gemm_8bit.py`): unscaled casts read 9-12% fast. The
 score matmuls remain the one GEMM term FP4 does not reach — a batched FP4
 attention with backward, which no repo here has. Sparse attention (QSA in
 LLM_Project) caps that term at long sequence and lifts the 8K ratio 1.56x →

@@ -70,6 +70,7 @@ nvcc -O3 --use_fast_math -std=c++17 -DCUDA_PTX_FP4FP6_CVT_ENABLED \
 | Script | What it does |
 |---|---|
 | `bench_fp4_gemm_configs.cu` | Standalone A/B of FP4 GEMM configurations on random operands at the shapes of one width-8192 layer, sampling the SM clock while it times. Data-center Blackwell only. `BENCH_SECONDS`, `BENCH_HIDDEN`, `BENCH_TOKENS`, `BENCH_ONLY` and `BENCH_SHAPE` configure it. |
+| `bench_gemm_8bit.py` | One layer's GEMMs (fused Q/K/V, O, fc1, fc2; forward, grad-input, grad-weight) in BF16, this engine's MXFP4, and FP8 per tensor, FP8 per row and MXFP8 (`torch._scaled_mm`), each sustained for `--seconds`, with time, watts and joules per call from NVML. The 8-bit operands are scaled into E4M3's range as their quantizers would scale them; `--fp8-operands raw` reproduces the unscaled cast an earlier measurement used. `--hidden`, `--tokens`, `--precisions`, `--output`. |
 | `probe_kernel_overlap.cu` | Checks whether a kernel on a second CUDA stream runs while another kernel still has CTAs waiting to launch. |
 
 ```bash

@@ -19,12 +19,15 @@ them.
   the loss and the optimizer cost both precisions the same: 2.69x at the
   70B-class width and 2.24x at the 7B class on B200, 3.10x on B300. The tables
   and how they were measured are in the [README](../README.md#results).
-- **Against 8-bit training** (2026-12-03), counted as speed to the same loss:
-  MXFP4 in the MLPs with MXFP8 attention and LM head (torchao) reached a given
-  loss 1.75x / 2.08x faster than BF16 at the 7B / 70B class on B200. That beats
-  MXFP4 everywhere (1.52x / 1.83x), torchao's MXFP8 (1.34x / 1.50x), and an
-  estimate for an FP8 whose conversions cost nothing (1.53-1.61x /
-  1.65-1.88x): [`BENCHMARKS.md`](BENCHMARKS.md#mxfp4-against-8-bit-training-b200-and-rtx-5090-laptop-2026-12-03).
+- **Against 8-bit training** (2026-12-03 to 12-05), counted as speed to the
+  same loss on B200: MXFP4 in the MLPs with MXFP8 attention and LM head
+  (torchao) reaches a given loss 1.44-1.66x / 1.71-1.97x faster than BF16 at
+  the 7B / 70B class (token values from 0.35B and 114M). That is ahead of
+  MXFP4 everywhere (1.36-1.55x / 1.63-1.87x), ahead of Transformer Engine's
+  FP8 by 0-15% / 10-25% (TE estimated from its layer), and ahead of torchao's
+  MXFP8 (1.26-1.32x / 1.42-1.48x). The 4-bit quality cost grew from 114M to
+  0.35B:
+  [`BENCHMARKS.md`](BENCHMARKS.md#mxfp4-against-8-bit-training-part-2-seeds-035b-transformer-engine-corrected-fp8-gemms-b200-2026-12-05).
 - **The limit is power, not kernel quality.** Under sustained load the FP4 GEMMs
   run against the GPU's power limit with the clock pulled down, so the 4x that
   FP4 has over BF16 at peak rate is not available to training:

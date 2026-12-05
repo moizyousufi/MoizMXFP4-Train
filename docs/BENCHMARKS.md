@@ -18,7 +18,81 @@ How to read the records:
 - **FFN-block and kernel sections** come from this repository's scripts:
   [`scripts/README.md`](../scripts/README.md) lists them.
 
+## MXFP4 against 8-bit training, part 2: seeds, 0.35B, Transformer Engine, corrected FP8 GEMMs (B200, 2026-12-05)
+
+Record `LLM_Project/benchmarks/20261205_fp8_vs_mxfp4_followup.md`. It checks
+the 2026-12-03 comparison below, and three of the checks move its numbers.
+
+**FP8 GEMMs, corrected** (`scripts/bench_gemm_8bit.py`, one layer's GEMMs at
+16,384 tokens, each sustained 2.5 s, one B200). The 2026-12-03 numbers cast
+unscaled tensors to FP8: ~1e-3 gradients became 67% zeros (8 distinct codes)
+and width-8192 weights 14 codes, which a power-capped GPU runs faster than
+real data. Scaled into E4M3's range per tensor, per row or per 32-element
+block, as the formats' quantizers do, every operand uses 248-254 codes:
+
+| Width 8192, ms (fwd / grad-input / grad-weight) | Scaled operands | vs BF16 | Unscaled cast | vs BF16 |
+|---|---:|---:|---:|---:|
+| BF16 | 43.32 (14.55 / 14.30 / 14.47) | 1.00x | 43.45 | 1.00x |
+| MXFP4 | 13.50 (4.50 / 4.46 / 4.54) | **3.21x** | 13.50 | 3.22x |
+| FP8 per tensor | 22.41 (7.48 / 7.44 / 7.50) | 1.93x | 20.26 (7.19 / 6.32 / 6.75) | 2.14x |
+| MXFP8 | 23.28 (7.85 / 7.63 / 7.80) | 1.86x | 20.88 (7.39 / 6.55 / 6.94) | 2.08x |
+| FP8 per row | 29.92 (9.95 / 9.93 / 10.04) | 1.45x | 27.55 (9.57 / 8.60 / 9.38) | 1.58x |
+
+At width 4096, scaled: MXFP4 3.31x, FP8 per tensor 1.89x, MXFP8 1.80x, FP8 per
+row 1.44x. FP4 GEMMs are 1.66x / 1.75x faster than the fastest 8-bit ones, not
+1.50-1.59x. The unscaled column reproduces the 2026-12-03 numbers on this box;
+its backward GEMMs ran faster than its forward at equal FLOPs, which scaled
+operands do not show.
+
+**Transformer Engine** 2.21, `te.TransformerLayer` (RMSNorm, GQA attention on
+cuDNN, GELU MLP), one 8 x 2048-token micro-batch forward and backward:
+
+| Layer, ms | Width 4096 | Width 8192 |
+|---|---:|---:|
+| BF16, this engine's trainer (per-layer fit / 8) | 15.31 | 56.04 |
+| TE BF16 | 16.00 | 58.95 |
+| TE FP8, delayed scaling | 9.64 (1.66x TE BF16) | 33.75 (1.75x) |
+| TE FP8, current scaling | 10.43 (1.53x) | 34.79 (1.69x) |
+| TE MXFP8 | 10.77 (1.49x) | 36.40 (1.62x) |
+| MXFP4, this engine (per-layer fit / 8) | 6.86 | 20.79 |
+
+Applied to the per-layer fits with the head and fixed costs in BF16, TE's
+delayed scaling comes to an estimated 1.56-1.62x (7B class) and 1.65-1.74x
+(70B class) whole-model, against MXFP4's 2.24x / 2.70x.
+
+**Quality, three seeds at 114M** (same protocol as below; each recipe against
+the BF16 run of its own seed): held-out loss vs BF16 +0.005 (MXFP8 everywhere,
+0.001-0.011), +0.040 (MXFP4 MLPs with MXFP8 elsewhere, 0.020-0.051), +0.128
+(MXFP4 everywhere, 0.122-0.132). The 2026-12-03 run of the mixed recipe was
+its best seed.
+
+**Quality at 0.35B over 1.7B tokens** (one B200, `pretrain.py`, 13,000 steps
+of 131k tokens, seed 1234, 1M held-out C4 validation tokens): +0.008 (MXFP8),
++0.062 (mixed), +0.127 (MXFP4 everywhere). Token values fell from 114M: mixed
+0.85 -> 0.74, MXFP4 everywhere 0.69 -> 0.61, MXFP8 0.98 -> 0.94. The 4-bit
+gaps were still growing at the last step.
+
+**To equal loss** (speed x token value; 0.35B / 114M token values):
+
+| Recipe | 7B class | 70B class |
+|---|---:|---:|
+| MXFP4 MLPs, MXFP8 attention and head | **1.44-1.66x** | **1.71-1.97x** |
+| MXFP4, every linear layer | 1.36-1.55x | 1.63-1.87x |
+| Transformer Engine FP8, delayed (estimated; FP8 per tensor's token value) | 1.39-1.44x | 1.47-1.55x |
+| Transformer Engine MXFP8 (estimated) | 1.31-1.43x | 1.43-1.57x |
+| MXFP8 (torchao), every linear layer | 1.26-1.32x | 1.42-1.48x |
+
+The mixed recipe is 0-15% ahead of Transformer Engine's FP8 at the 7B class
+and 10-25% at the 70B class; at 0.35B on the B200 nothing beats BF16
+(0.91-0.94x). Whether the 4-bit token values keep falling at larger sizes and
+longer training is the open question.
+
 ## MXFP4 against 8-bit training, B200 and RTX 5090 Laptop (2026-12-03)
+
+> Revised by part 2 above: the 8-bit GEMM numbers in this section were
+> measured on unscaled FP8 operands and are 9-12% too fast, the token values
+> are one seed, and the "FP8 with free conversions" estimate is replaced by a
+> measurement of Transformer Engine.
 
 Record `LLM_Project/benchmarks/20261203_fp8_vs_mxfp4.md`. Every recipe on the
 same trainer (compiled, the whole step a CUDA graph, FP32 master weights, real
@@ -44,10 +118,12 @@ classes fitted from two depths each, as the scaling tables are):
 One layer's GEMMs on the same B200 (16384 tokens, random operands) run 3.20x /
 3.32x faster than BF16 in MXFP4 at widths 8192 / 4096, against 2.14x / 2.08x
 for FP8 per tensor, 2.07x / 2.00x for MXFP8 (cuBLAS) and 1.57x / 1.54x per
-row. torchao's conversions take the rest of the 8-bit gain. Taking the BF16
-step and removing only the matmul time FP8 saves gives an estimated
-1.70-1.94x (70B class) and 1.58-1.66x (7B class) for an FP8 whose conversions
-cost nothing.
+row (8-bit figures too high: unscaled operands; corrected in part 2 above).
+torchao's conversions take the rest of the 8-bit gain. Taking the BF16 step
+and removing only the matmul time FP8 saves gives an estimated 1.70-1.94x (70B
+class) and 1.58-1.66x (7B class) for an FP8 whose conversions cost nothing
+(superseded: 1.59-1.78x and 1.47-1.56x with the corrected GEMMs, and
+Transformer Engine was measured instead).
 
 **Quality**: a 114M model, 10,000 single-epoch steps of 8 x 1024 C4 tokens,
 identical seed and data order, scored on 1M held-out tokens of C4's
@@ -85,7 +161,7 @@ instance) are not resolved.
 | MXFP4 MLPs and head | 1.04x | 1.38x | 1.50x |
 | MXFP8, every linear layer | 0.98x | 1.34x | 1.50x |
 | FP8 per tensor, head in BF16 | 0.80x | 1.13x | 1.34x |
-| (an FP8 with free conversions, estimated) | | 1.53-1.61x | 1.65-1.88x |
+| (an FP8 with free conversions, estimated; superseded in part 2) | | 1.53-1.61x | 1.65-1.88x |
 
 At 114M on the B200 nothing beats BF16: an 8192-token step takes 10 ms, and
 MXFP4 gains 13-16% in speed while every 8-bit recipe loses. On the RTX 5090

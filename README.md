@@ -139,40 +139,43 @@ W = 1024 tokens and the chunk before:
 
 ### Against 8-bit training
 
-MXFP4 is faster than 8-bit training but loses more quality per token, so the
-fair comparison is speed to the same loss: the speedup over BF16, times how
-many BF16 tokens each of the recipe's tokens is worth. Speeds below are from
-one B200; the token values come from 114M models trained 10k steps on C4 and
-scored on held-out text (2026-12-03). The 8-bit recipes are torchao 0.18's,
-on the same trainer. MXFP8 is NVIDIA's recipe: E4M3 everywhere, 32-element
-blocks.
+MXFP4 trains faster than 8-bit formats but loses more quality per token, so
+the comparison that matters is speed to the same loss: the speedup over BF16
+times how many BF16 tokens each of the recipe's tokens is worth (its token
+value, read off held-out loss curves). Speeds are from B200; the 8-bit recipes
+are torchao 0.18's on the same trainer, and NVIDIA's Transformer Engine 2.21
+timed per layer (2026-12-03 to 12-05).
 
-| Recipe | Loss vs BF16 | 7B class: speed | to equal loss | 70B class: speed | to equal loss |
-|---|---:|---:|---:|---:|---:|
-| MXFP8, every linear layer | +0.001 | 1.35× | 1.34× | 1.51× | 1.50× |
-| MXFP4, every linear layer | +0.132 | 2.24× | 1.52× | 2.70× | 1.83× |
-| MXFP4 MLPs, MXFP8 attention and LM head | +0.020 | 1.94× | **1.75×** | 2.31× | **2.08×** |
+| Recipe | Speed, 7B / 70B class | Held-out loss vs BF16: 114M (3 seeds) / 0.35B | To equal loss, 7B / 70B class |
+|---|---:|---:|---:|
+| MXFP4 MLPs, MXFP8 attention and LM head | 1.94× / 2.31× | +0.040 / +0.062 | **1.44–1.66× / 1.71–1.97×** |
+| MXFP4, every linear layer | 2.24× / 2.70× | +0.128 / +0.127 | 1.36–1.55× / 1.63–1.87× |
+| Transformer Engine FP8, delayed scaling (estimated from its layer) | 1.56–1.62× / 1.65–1.74× | +0.024 (FP8 per tensor, 114M, 1 seed) | 1.39–1.44× / 1.47–1.55× |
+| MXFP8 (torchao), every linear layer | 1.35× / 1.51× | +0.005 / +0.008 | 1.26–1.32× / 1.42–1.48× |
 
-- **MXFP4 in the MLPs with MXFP8 elsewhere** was the fastest way to a given
-  loss at every shape from 0.35B up, on the B200 and on an RTX 5090 Laptop
-  (whole-model speeds measured there too). In FP4 the LM head alone
-  costs about as much loss as all the attention projections together (about
-  +0.056 each): MXFP4 in the MLPs and head lost +0.075.
-- **Against a perfect FP8.** If conversion cost nothing, FP8 would reach an
-  estimated 1.58-1.66× (7B class) and 1.70-1.94× (70B class) speed, from this
-  B200's measured matmul times. The mixed recipe beats that to equal loss;
-  MXFP4 in every layer only ties it.
-- **Small models:** on a B200 no 8-bit recipe beats BF16 at 0.35B or below.
-  To equal loss the mixed recipe gains 13% at 0.35B, and at 114M nothing beats
-  BF16.
-- **NVFP4's format** (16-element blocks with finer scales) cut MXFP4's added
-  loss from +0.130 to +0.071, measured in emulation with the same recipe. This
-  engine does not implement NVFP4.
-- **Limits:** the token values were measured at 114M over 82M tokens, one run
-  per recipe. Repeat runs of one recipe differed by up to 0.011 at the same
-  step, so differences under about 0.01 are not resolved. Each token value is
-  an upper bound, because BF16's loss at the crossing point is mid-schedule.
-  FP8 here is torchao's; Transformer Engine was not measured.
+- **Speed.** Per layer, MXFP4 is 1.41× / 1.62× faster than Transformer
+  Engine's fastest FP8 recipe at the 7B / 70B widths. Its GEMMs are 1.66–1.75×
+  faster than FP8's, measured on operands scaled as their quantizers scale
+  them ([`scripts/bench_gemm_8bit.py`](scripts/bench_gemm_8bit.py)).
+- **To equal loss**, MXFP4 in the MLPs with MXFP8 elsewhere is 0–15% ahead of
+  Transformer Engine's FP8 at the 7B class and 10–25% ahead at the 70B class.
+  The ranges come from token values measured at two sizes: 114M over three
+  seeds, and 0.35B over 1.7B tokens.
+- **The 4-bit quality cost grew with size.** The mixed recipe's token value
+  fell from 0.85 at 114M to 0.74 at 0.35B, and its gap was still widening at
+  the end of training. If that continues at the sizes and token counts of real
+  training, the lead shrinks. That has not been measured.
+- **Small models:** below the 7B class nothing beats BF16 to equal loss on a
+  B200 (0.91–0.94× at 0.35B).
+- **NVFP4's format** (16-element blocks with finer scales) halved MXFP4's
+  added loss in emulation at 114M. This engine does not implement NVFP4.
+- **Limits:** token values are upper bounds, because BF16's loss at the
+  crossing point is mid-schedule. The mixed recipe's gap varies with the seed
+  (0.02–0.05 at 114M). Transformer Engine's whole-model speeds are estimated
+  from one layer.
+
+[`examples/mixed_mxfp4_mxfp8.py`](examples/mixed_mxfp4_mxfp8.py) shows the
+mixed recipe's wiring (torchao for the MXFP8 layers).
 
 Kernel-level numbers are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and
 the step analysis in
